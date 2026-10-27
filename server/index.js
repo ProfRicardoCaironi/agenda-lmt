@@ -7,6 +7,7 @@ import bcrypt from "bcryptjs";
 import nodemailer from "nodemailer";
 import { rateLimit } from "express-rate-limit";
 import { adminRoles, database, publicRoles } from "./database.js";
+import { criarDataHorarioEscolar, fusoHorarioEscolar, partesHorarioEscolar } from "../src/utilitarios/horarioEscolar.js";
 
 const app = express();
 const port = Number(process.env.PORT || 3003);
@@ -26,7 +27,6 @@ const dirname = path.dirname(fileURLToPath(import.meta.url));
 const projectRoot = path.resolve(dirname, "..");
 const emailPattern = /^[^\s@]+@senaisp\.edu\.br$/i;
 const rmPattern = /^\d{7}$/;
-const schoolTimeZone = "America/Sao_Paulo";
 const smtpHost = process.env.SMTP_HOST?.trim();
 const smtpPort = Number(process.env.SMTP_PORT);
 const smtpUser = process.env.SMTP_USER?.trim();
@@ -82,50 +82,7 @@ function isValidAccount({ nome, email, funcao, rm, password }) {
 }
 
 function formatInSchoolTime(date, options) {
-  return date.toLocaleString("pt-BR", { ...options, timeZone: schoolTimeZone });
-}
-
-function schoolDateTimeParts(date) {
-  return Object.fromEntries(
-    new Intl.DateTimeFormat("en-GB", {
-      timeZone: schoolTimeZone,
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-      hourCycle: "h23",
-    }).formatToParts(date)
-      .filter(({ type }) => type !== "literal")
-      .map(({ type, value }) => [type, Number(value)]),
-  );
-}
-
-function schoolDateTime(year, month, day, hour, minute) {
-  const utcGuess = Date.UTC(year, month - 1, day, hour, minute);
-  const parts = Object.fromEntries(
-    new Intl.DateTimeFormat("en-GB", {
-      timeZone: schoolTimeZone,
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-      hourCycle: "h23",
-    }).formatToParts(new Date(utcGuess))
-      .filter(({ type }) => type !== "literal")
-      .map(({ type, value }) => [type, Number(value)]),
-  );
-  const representedUtc = Date.UTC(
-    parts.year,
-    parts.month - 1,
-    parts.day,
-    parts.hour,
-    parts.minute,
-    parts.second,
-  );
-  return new Date(utcGuess - (representedUtc - utcGuess));
+  return date.toLocaleString("pt-BR", { ...options, timeZone: fusoHorarioEscolar });
 }
 
 async function sendPasswordResetEmail(email, code) {
@@ -320,18 +277,9 @@ function issueSession(user, response) {
 }
 
 function localDateTime(isoDate, time) {
-  const dateParts = Object.fromEntries(
-    new Intl.DateTimeFormat("en-GB", {
-      timeZone: schoolTimeZone,
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-    }).formatToParts(new Date(isoDate))
-      .filter(({ type }) => type !== "literal")
-      .map(({ type, value }) => [type, Number(value)]),
-  );
+  const { year, month, day } = partesHorarioEscolar(new Date(isoDate));
   const [hour, minute] = time.split(":").map(Number);
-  return schoolDateTime(dateParts.year, dateParts.month, dateParts.day, hour, minute);
+  return criarDataHorarioEscolar({ year, month, day, hour, minute });
 }
 
 function serializeLoan(row) {
@@ -768,8 +716,8 @@ app.post("/api/loans", requireAuth, (request, response) => {
   }
   const dueAt = new Date(returnAt);
   const now = new Date();
-  const dueSchoolTime = schoolDateTimeParts(dueAt);
-  const nowSchoolTime = schoolDateTimeParts(now);
+  const dueSchoolTime = partesHorarioEscolar(dueAt);
+  const nowSchoolTime = partesHorarioEscolar(now);
   const sameSchoolDay = dueSchoolTime.year === nowSchoolTime.year &&
     dueSchoolTime.month === nowSchoolTime.month &&
     dueSchoolTime.day === nowSchoolTime.day;
@@ -792,7 +740,7 @@ app.post("/api/loans", requireAuth, (request, response) => {
 
   const createdAt = new Date().toISOString();
   const returnTime = dueAt.toLocaleTimeString("pt-BR", {
-    timeZone: schoolTimeZone,
+    timeZone: fusoHorarioEscolar,
     hour: "2-digit",
     minute: "2-digit",
   });

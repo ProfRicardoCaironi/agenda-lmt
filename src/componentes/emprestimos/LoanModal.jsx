@@ -1,10 +1,11 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import deviceVisualTone from '../../utilitarios/deviceTone.js';
+import { criarDataHorarioEscolar, partesHorarioEscolar } from '../../utilitarios/horarioEscolar.js';
 
 function horarioAtualParaInput() {
-  const agora = new Date();
-  return `${String(agora.getHours()).padStart(2, '0')}:${String(agora.getMinutes()).padStart(2, '0')}`;
+  const { hour, minute } = partesHorarioEscolar(new Date());
+  return [hour, minute].map((value) => String(value).padStart(2, '0')).join(':');
 }
 
 export default function LoanModal({ device, rooms = [], onClose, onConfirm }) {
@@ -50,12 +51,18 @@ export default function LoanModal({ device, rooms = [], onClose, onConfirm }) {
     }
     const [hora, minuto] = horaDevolucao.split(':').map(Number);
     const agora = new Date();
+    const horarioAtual = partesHorarioEscolar(agora);
     const minutosSelecionados = hora * 60 + minuto;
-    const minutosAtuais = agora.getHours() * 60 + agora.getMinutes();
-    const dataDevolucao = new Date();
-    dataDevolucao.setHours(hora, minuto, 0, 0);
-    if (minutosSelecionados <= minutosAtuais || dataDevolucao.getTime() <= Date.now()) {
-      setErroHorario('Não foi possivel registrar o emprestimo: a devolução prevista deve ser posterior ao horario atual Atual.');
+    const minutosAtuais = horarioAtual.hour * 60 + horarioAtual.minute;
+    const dataDevolucao = criarDataHorarioEscolar({
+      year: horarioAtual.year,
+      month: horarioAtual.month,
+      day: horarioAtual.day,
+      hour: hora,
+      minute: minuto,
+    });
+    if (minutosSelecionados <= minutosAtuais || dataDevolucao.getTime() <= agora.getTime()) {
+      setErroHorario('A devolução prevista deve ser posterior ao horário atual.');
       return;
     }
     setErroHorario('');
@@ -84,6 +91,7 @@ export default function LoanModal({ device, rooms = [], onClose, onConfirm }) {
       returnAt: dataDevolucao.toISOString(),
     };
 
+    setErroSolicitacao('');
     setSalvando(true);
     try {
       const result = onConfirm ? await onConfirm(dadosEmprestimo) : null;

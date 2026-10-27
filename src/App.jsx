@@ -381,15 +381,16 @@ export default function App() {
   const meuHistorico = dados.history.filter(
     (loan) => loan.ownerRm === funcionario.registro,
   );
+  const podeDevolverEmprestimo = (loan) =>
+    loan.ownerRm === funcionario.registro &&
+    ["Em uso", "Atrasado"].includes(loan.status);
   const propriedadesDaPagina = {
     home: {
       onNavigate: navegar,
       loans: dados.loans,
       devices: dados.devices,
       onReturn: setEmprestimoParaDevolver,
-      canReturn: (loan) =>
-        loan.ownerRm === funcionario.registro &&
-        ["Em uso", "Atrasado"].includes(loan.status),
+      canReturn: podeDevolverEmprestimo,
       funcionario,
     },
     devices: {
@@ -402,9 +403,7 @@ export default function App() {
     loans: {
       loans: dados.loans,
       onReturn: setEmprestimoParaDevolver,
-      canReturn: (loan) =>
-        loan.ownerRm === funcionario.registro &&
-        ["Em uso", "Atrasado"].includes(loan.status),
+      canReturn: podeDevolverEmprestimo,
     },
     history: {
       history: podeAcessarAdmin ? dados.history : meuHistorico,

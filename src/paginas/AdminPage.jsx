@@ -124,7 +124,7 @@ export default function AdminPage({
     0,
   );
   const atrasados = loans.filter((loan) => statusEmprestimo(loan, agora) === "Atrasado").length;
-  const agendados = loans.filter((loan) => loan.status === "Pendente").length;
+  const solicitacoesPendentes = loans.filter((loan) => loan.status === "Pendente").length;
   const emprestimosAtivos = loans.filter((loan) =>
     ["Em uso", "Atrasado"].includes(loan.status),
   ).length;
@@ -269,12 +269,12 @@ export default function AdminPage({
         />
       </section>
 
-      {(agendados > 0 || atrasados > 0) && (
+      {(solicitacoesPendentes > 0 || atrasados > 0) && (
         <section className="admin-alerts" aria-label="Ações que precisam de atenção">
           <div className="section-heading">
             <div>
               <h2>Precisa de atenção</h2>
-              <p>Empréstimos agendados aguardando aprovação e devoluções em atraso.</p>
+              <p>Solicitações pendentes aguardando aprovação e devoluções em atraso.</p>
             </div>
           </div>
           <div className="admin-alert-list">
@@ -287,7 +287,7 @@ export default function AdminPage({
                   </span>
                   <div className="admin-alert-copy">
                     <strong>{loan.device} · {loan.responsible || "Responsável não informado"}</strong>
-                    <span>{statusEmprestimo(loan, agora) === "Pendente" ? "Agendado · aguardando aprovação" : "Devolução atrasada"} · {loan.room}</span>
+                    <span>{statusEmprestimo(loan, agora) === "Pendente" ? "Pendente · aguardando aprovação" : "Devolução atrasada"} · {loan.room}</span>
                   </div>
                   {statusEmprestimo(loan, agora) === "Pendente" ? (
                     <div className="admin-alert-actions">

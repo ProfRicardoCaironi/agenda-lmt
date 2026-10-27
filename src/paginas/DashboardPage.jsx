@@ -79,7 +79,7 @@ export default function DashboardPage({ onNavigate, loans, devices, onReturn, ca
       </section>
 
       <div className="section-heading">
-        <div><h2>Empréstimos recentes</h2><p>Acompanhe os aparelhos em uso e seus prazos de devolução.</p></div>
+        <div><h2>Empréstimos recentes</h2><p>Acompanhe os empréstimos e prazos de devolução de todos os usuários.</p></div>
         <button className="text-button" onClick={() => onNavigate('loans')}>Ver todos <span>→</span></button>
       </div>
 

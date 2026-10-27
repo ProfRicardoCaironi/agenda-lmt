@@ -536,6 +536,9 @@ test("authenticates, enforces admin permissions and persists lending workflows",
     sharedLoans.result.loans.some((loan) => loan.id === loanRequest.result.id),
     true,
   );
+  const sharedRecentLoans = await api("/api/loans/recent", { cookie: publicUserCookie });
+  assert.equal(sharedRecentLoans.response.status, 200);
+  assert.ok(sharedRecentLoans.result.loans.some((loan) => loan.id === loanRequest.result.id));
 
   const requestedLoans = await api("/api/loans", { cookie: staffCookie });
   assert.equal(requestedLoans.result.loans[0].status, "Em uso");

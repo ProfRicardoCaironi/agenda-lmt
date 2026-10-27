@@ -2,7 +2,7 @@ import LoanTable from "../componentes/emprestimos/LoanTable";
 
 export default function LoansPage({ loans, onReturn, canReturn }) {
   const activeLoans = loans.filter((loan) => ["Em uso", "Atrasado"].includes(loan.status));
-  const scheduledLoans = loans.filter((loan) => loan.status === "Pendente").length;
+  const solicitacoesPendentes = loans.filter((loan) => loan.status === "Pendente").length;
 
   return (
     <div className="page-content">
@@ -11,13 +11,13 @@ export default function LoansPage({ loans, onReturn, canReturn }) {
           <span className="eyebrow">PASSO 3 · ACOMPANHE SEUS APARELHOS</span>
           <h2>Empréstimos</h2>
           <p>
-            Consulte os aparelhos em uso e acompanhe os prazos de devolução.
+            Consulte os empréstimos de todos os usuários e acompanhe os prazos de devolução.
           </p>
         </div>
         <div className="catalog-count">
           <strong>{String(activeLoans.length).padStart(2, "0")}</strong>
           <span>
-            {scheduledLoans} agendado(s)
+            {solicitacoesPendentes} solicitação{solicitacoesPendentes === 1 ? "" : "es"} pendente{solicitacoesPendentes === 1 ? "" : "s"}
           </span>
         </div>
       </div>

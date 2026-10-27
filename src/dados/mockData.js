@@ -64,7 +64,7 @@ export const funcoesComAcessoAdmin = [
 export const dadosPaginas = {
   home: ['Visão geral', 'Tenha uma visão completa dos seus aparelhos e empréstimos.'],
   devices: ['Aparelhos', 'Consulte a disponibilidade do acervo escolar.'],
-  loans: ['Empréstimos', 'Gerencie seus aparelhos em uso.'],
+  loans: ['Empréstimos', 'Consulte os empréstimos de todos os usuários.'],
   map: ['Mapa da escola', 'Encontre salas e aparelhos em utilização.'],
   history: ['Histórico', 'Consulte suas movimentações anteriores.'],
   profile: ['Meu perfil', 'Seus dados e empréstimos em um só lugar.'],
