@@ -10,6 +10,14 @@ import { adminRoles, database, publicRoles } from "./database.js";
 
 const app = express();
 const port = Number(process.env.PORT || 3003);
+const trustProxyHops = process.env.TRUST_PROXY_HOPS?.trim();
+if (trustProxyHops) {
+  const hops = Number(trustProxyHops);
+  if (!Number.isInteger(hops) || hops < 1) {
+    throw new Error("TRUST_PROXY_HOPS must be a positive integer when configured.");
+  }
+  app.set("trust proxy", hops);
+}
 const sessionLifetimeMs = 7 * 24 * 60 * 60 * 1000;
 const cookieName = "sesi_session";
 const production = process.env.NODE_ENV === "production";
@@ -75,6 +83,22 @@ function isValidAccount({ nome, email, funcao, rm, password }) {
 
 function formatInSchoolTime(date, options) {
   return date.toLocaleString("pt-BR", { ...options, timeZone: schoolTimeZone });
+}
+
+function schoolDateTimeParts(date) {
+  return Object.fromEntries(
+    new Intl.DateTimeFormat("en-GB", {
+      timeZone: schoolTimeZone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+    }).formatToParts(date)
+      .filter(({ type }) => type !== "literal")
+      .map(({ type, value }) => [type, Number(value)]),
+  );
 }
 
 function schoolDateTime(year, month, day, hour, minute) {
@@ -146,7 +170,7 @@ function isValidClassroom({ name, kind, block }) {
     Boolean(name.trim()) &&
     name.trim().length <= 80 &&
     kind === "Sala de aula" &&
-    ["A", "B"].includes(block);
+    ["A", "B", "C", "D"].includes(block);
 }
 
 app.disable("x-powered-by");
@@ -681,13 +705,12 @@ app.get("/api/rooms", requireAuth, (_request, response) => {
   });
 });
 
-app.get("/api/loans", requireAuth, (request, response) => {
+app.get(["/api/loans", "/api/loans/recent"], requireAuth, (_request, response) => {
   const rows = database.prepare(`
     ${loanSelect}
     WHERE loans.status IN ('Pendente', 'Em uso', 'Recusado')
-      AND (? = 1 OR loans.owner_id = ?)
     ORDER BY loans.created_at DESC
-  `).all(adminRoles.has(request.user.role) ? 1 : 0, request.user.id);
+  `).all();
   response.json({ loans: rows.map(serializeLoan) });
 });
 
@@ -744,8 +767,16 @@ app.post("/api/loans", requireAuth, (request, response) => {
     return response.status(400).json({ error: "A data de devolução é inválida." });
   }
   const dueAt = new Date(returnAt);
-  if (dueAt.getTime() <= Date.now()) {
-    return response.status(400).json({ error: "A data e hora de devolução devem ser futuras." });
+  const now = new Date();
+  const dueSchoolTime = schoolDateTimeParts(dueAt);
+  const nowSchoolTime = schoolDateTimeParts(now);
+  const sameSchoolDay = dueSchoolTime.year === nowSchoolTime.year &&
+    dueSchoolTime.month === nowSchoolTime.month &&
+    dueSchoolTime.day === nowSchoolTime.day;
+  const dueMinutes = dueSchoolTime.hour * 60 + dueSchoolTime.minute;
+  const nowMinutes = nowSchoolTime.hour * 60 + nowSchoolTime.minute;
+  if (!sameSchoolDay || dueMinutes <= nowMinutes || dueAt.getTime() <= now.getTime()) {
+    return response.status(400).json({ error: "Não é possível registrar o empréstimo: a devolução prevista deve ser posterior ao horário atual de São Paulo." });
   }
   const device = database.prepare("SELECT * FROM devices WHERE id = ?").get(parsedDeviceId);
   const room = database.prepare("SELECT * FROM rooms WHERE id = ?").get(roomId);
@@ -1048,7 +1079,7 @@ app.put("/api/admin/users/:id/admin-role", requireAuth, requireAdmin, (request, 
 app.post("/api/admin/rooms", requireAuth, requireAdmin, (request, response) => {
   const { name, kind, block } = request.body || {};
   if (!isValidClassroom({ name, kind, block })) {
-    return response.status(400).json({ error: "Informe o nome, o tipo de sala e o bloco A ou B." });
+    return response.status(400).json({ error: "Informe o nome, o tipo de sala e um bloco válido." });
   }
 
   const id = randomBytes(8).toString("hex");
@@ -1057,7 +1088,8 @@ app.post("/api/admin/rooms", requireAuth, requireAdmin, (request, response) => {
       const count = database.prepare(
         "SELECT COUNT(*) AS count FROM rooms WHERE block = ? AND kind = 'Sala de aula'",
       ).get(block).count;
-      if (count >= 12) return { status: 409, error: `O Bloco ${block} já possui 12 salas.` };
+      const limit = { A: 3, B: 3, C: 2, D: 10 }[block];
+      if (count >= limit) return { status: 409, error: `O Bloco ${block} já possui o limite de ${limit} salas.` };
       database.prepare("INSERT INTO rooms (id, name, kind, block) VALUES (?, ?, ?, ?)")
         .run(id, name.trim(), kind, block);
       createActivity(request.user.id, `Sala cadastrada: ${name.trim()} (Bloco ${block})`);
@@ -1077,7 +1109,7 @@ app.post("/api/admin/rooms", requireAuth, requireAdmin, (request, response) => {
 app.put("/api/admin/rooms/:id", requireAuth, requireAdmin, (request, response) => {
   const { name, kind, block } = request.body || {};
   if (!isValidClassroom({ name, kind, block })) {
-    return response.status(400).json({ error: "Informe o nome, o tipo de sala e o bloco A ou B." });
+    return response.status(400).json({ error: "Informe o nome, o tipo de sala e um bloco válido." });
   }
   try {
     const updateRoom = database.transaction(() => {
@@ -1087,7 +1119,8 @@ app.put("/api/admin/rooms/:id", requireAuth, requireAdmin, (request, response) =
         const count = database.prepare(
           "SELECT COUNT(*) AS count FROM rooms WHERE block = ? AND kind = 'Sala de aula'",
         ).get(block).count;
-        if (count >= 12) return { status: 409, error: `O Bloco ${block} já possui 12 salas.` };
+        const limit = { A: 3, B: 3, C: 2, D: 10 }[block];
+        if (count >= limit) return { status: 409, error: `O Bloco ${block} já possui o limite de ${limit} salas.` };
       }
       database.prepare("UPDATE rooms SET name = ?, kind = ?, block = ? WHERE id = ?")
         .run(name.trim(), kind, block, request.params.id);

@@ -242,7 +242,7 @@ export default function AdminPage({
         <StatCard
           label="Empréstimos ativos"
           value={emprestimosAtivos}
-          detail={`${agendados} empréstimo(s) agendado(s)`}
+          detail={`${emprestimosAtivos} empréstimo(s) ativo(s)`}
           icon="↔"
           tone="blue"
         />
@@ -647,7 +647,7 @@ export default function AdminPage({
         <div className="section-heading">
           <div>
             <h2>Gerenciar salas de aula</h2>
-            <p>Os blocos A e B comportam até 12 salas cada. Os acervos LMT e Maker são definidos nos aparelhos.</p>
+            <p>Blocos Kids A e B: 3 salas cada; Bloco C: 2; Bloco D: 10. Os acervos LMT e Maker são definidos nos aparelhos.</p>
           </div>
         </div>
         <form className="admin-device-form" onSubmit={cadastrarSala}>
@@ -670,7 +670,7 @@ export default function AdminPage({
               <option value="">Cadastrar novo espaço</option>
               {rooms.filter((room) => room.kind === "Sala de aula").map((room) => (
                 <option key={room.id} value={room.id}>
-                  {room.name} · Bloco {room.block || "A"}
+                  {room.name} · Bloco {room.block === "A" ? "Kids A" : room.block === "B" ? "Kids B" : room.block || "A"}
                 </option>
               ))}
             </select>
@@ -694,8 +694,10 @@ export default function AdminPage({
                 setSalaForm({ ...salaForm, block: event.target.value })
               }
             >
-              <option value="A">Bloco A ({rooms.filter((room) => room.kind === "Sala de aula" && room.block === "A" && room.id !== salaEmEdicao).length}/12)</option>
-              <option value="B">Bloco B ({rooms.filter((room) => room.kind === "Sala de aula" && room.block === "B" && room.id !== salaEmEdicao).length}/12)</option>
+              <option value="A">Bloco Kids A ({rooms.filter((room) => room.kind === "Sala de aula" && room.block === "A" && room.id !== salaEmEdicao).length}/3)</option>
+              <option value="B">Bloco Kids B ({rooms.filter((room) => room.kind === "Sala de aula" && room.block === "B" && room.id !== salaEmEdicao).length}/3)</option>
+              <option value="C">Bloco C ({rooms.filter((room) => room.kind === "Sala de aula" && room.block === "C" && room.id !== salaEmEdicao).length}/2)</option>
+              <option value="D">Bloco D ({rooms.filter((room) => room.kind === "Sala de aula" && room.block === "D" && room.id !== salaEmEdicao).length}/10)</option>
             </select>
           </label>
           <label>
@@ -742,10 +744,10 @@ export default function AdminPage({
               <tr><th>Sala de aula</th><th>Bloco</th><th>Aparelhos em uso</th></tr>
             </thead>
             <tbody>
-              {rooms.map((room) => (
+              {rooms.filter((room) => room.kind === "Sala de aula").map((room) => (
                 <tr key={room.id}>
                   <td><strong>{room.name}</strong></td>
-                  <td>Bloco {room.block || "A"}</td>
+                  <td>Bloco {room.block === "A" ? "Kids A" : room.block === "B" ? "Kids B" : room.block || "A"}</td>
                   <td>{room.devices.join(", ")}</td>
                 </tr>
               ))}

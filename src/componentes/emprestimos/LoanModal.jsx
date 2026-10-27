@@ -1,5 +1,11 @@
 
 import React, { useEffect, useRef, useState } from 'react';
+import deviceVisualTone from '../../utilitarios/deviceTone.js';
+
+function horarioAtualParaInput() {
+  const agora = new Date();
+  return `${String(agora.getHours()).padStart(2, '0')}:${String(agora.getMinutes()).padStart(2, '0')}`;
+}
 
 export default function LoanModal({ device, rooms = [], onClose, onConfirm }) {
   const [responsavel, setResponsavel] = useState('');
@@ -13,13 +19,20 @@ export default function LoanModal({ device, rooms = [], onClose, onConfirm }) {
   const [mensagemSucesso, setMensagemSucesso] = useState('');
   const [erroSolicitacao, setErroSolicitacao] = useState('');
   const [salvando, setSalvando] = useState(false);
+  const [horarioMinimo, setHorarioMinimo] = useState(horarioAtualParaInput);
   const timerRef = useRef(null);
+  const visualTone = deviceVisualTone(device?.tone);
   const salasDeAula = rooms.filter((room) => room.kind === 'Sala de aula');
   const salaSelecionadaId = salasDeAula.some((room) => room.id === salaId)
     ? salaId
     : salasDeAula[0]?.id || '';
 
   useEffect(() => () => clearTimeout(timerRef.current), []);
+
+  useEffect(() => {
+    const interval = setInterval(() => setHorarioMinimo(horarioAtualParaInput()), 30_000);
+    return () => clearInterval(interval);
+  }, []);
 
   if (!device) return null;
 
@@ -36,9 +49,15 @@ export default function LoanModal({ device, rooms = [], onClose, onConfirm }) {
       return;
     }
     const [hora, minuto] = horaDevolucao.split(':').map(Number);
+    const agora = new Date();
+    const minutosSelecionados = hora * 60 + minuto;
+    const minutosAtuais = agora.getHours() * 60 + agora.getMinutes();
     const dataDevolucao = new Date();
     dataDevolucao.setHours(hora, minuto, 0, 0);
-    if (dataDevolucao <= new Date()) dataDevolucao.setDate(dataDevolucao.getDate() + 1);
+    if (minutosSelecionados <= minutosAtuais || dataDevolucao.getTime() <= Date.now()) {
+      setErroHorario('Não foi possivel registrar o emprestimo: a devolução prevista deve ser posterior ao horario atual Atual.');
+      return;
+    }
     setErroHorario('');
 
     const quantidadeSolicitada = Number(quantidade);
@@ -104,7 +123,7 @@ export default function LoanModal({ device, rooms = [], onClose, onConfirm }) {
               Informe quem utilizará o aparelho, a sala de aula e o horário de devolução.
             </p>
             <div className="modal-device">
-              <div className={`device-visual visual-${device.tone}`}>
+              <div className={`device-visual visual-${visualTone}`}>
                 <span>{device.icon}</span>
               </div>
               <div>
@@ -176,6 +195,7 @@ export default function LoanModal({ device, rooms = [], onClose, onConfirm }) {
               Horário previsto de devolução
               <input
                 type="time"
+                min={horarioMinimo}
                 value={horaDevolucao}
                 aria-invalid={Boolean(erroHorario)}
                 onChange={(e) => {
@@ -185,7 +205,7 @@ export default function LoanModal({ device, rooms = [], onClose, onConfirm }) {
                 }}
                 required
               />
-              <small>Se o horário já tiver passado hoje, a devolução será prevista para amanhã.</small>
+              <small>Informe um horário posterior ao momento do empréstimo.</small>
               {erroHorario && (
                 <small role="alert" style={{ color: '#c62828' }}>
                   {erroHorario}

@@ -33,7 +33,7 @@ database.exec(`
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL UNIQUE COLLATE NOCASE,
     kind TEXT NOT NULL,
-    block TEXT NOT NULL DEFAULT 'A' CHECK (block IN ('A', 'B'))
+    block TEXT NOT NULL DEFAULT 'A' CHECK (block IN ('A', 'B', 'C', 'D'))
   );
 
   CREATE TABLE IF NOT EXISTS devices (
@@ -85,6 +85,11 @@ database.exec(`
     created_at TEXT NOT NULL
   );
 
+  CREATE TABLE IF NOT EXISTS app_migrations (
+    name TEXT PRIMARY KEY,
+    applied_at TEXT NOT NULL
+  );
+
   CREATE INDEX IF NOT EXISTS loans_owner_status ON loans(owner_id, status);
   CREATE INDEX IF NOT EXISTS loans_device_status ON loans(device_id, status);
   CREATE INDEX IF NOT EXISTS activity_log_created ON activity_log(created_at);
@@ -98,6 +103,28 @@ if (!loanColumns.some((column) => column.name === "due_at")) {
 const roomColumns = database.prepare("PRAGMA table_info(rooms)").all();
 if (!roomColumns.some((column) => column.name === "block")) {
   database.exec("ALTER TABLE rooms ADD COLUMN block TEXT NOT NULL DEFAULT 'A'");
+}
+const roomSchema = database.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'rooms'").get()?.sql || "";
+if (roomSchema.includes("'A', 'B'") && !roomSchema.includes("'C'")) {
+  database.pragma("foreign_keys = OFF");
+  try {
+    database.transaction(() => {
+      database.exec(`
+        CREATE TABLE rooms_replacement (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+          kind TEXT NOT NULL,
+          block TEXT NOT NULL DEFAULT 'A' CHECK (block IN ('A', 'B', 'C', 'D'))
+        );
+        INSERT INTO rooms_replacement (id, name, kind, block)
+          SELECT id, name, kind, block FROM rooms;
+        DROP TABLE rooms;
+        ALTER TABLE rooms_replacement RENAME TO rooms;
+      `);
+    })();
+  } finally {
+    database.pragma("foreign_keys = ON");
+  }
 }
 
 const userColumns = database.prepare("PRAGMA table_info(users)").all();
@@ -133,6 +160,16 @@ const previousRoomNames = new Map([
   ["biblioteca", "Biblioteca"],
   ["auditorio", "Auditório"],
 ]);
+const oldSeedRoomNames = new Map(salas.map((room, index) => {
+  const oldBlock = index < 12 ? "A" : "B";
+  const oldNumber = (index % 12) + 1;
+  return [room.id, `Sala ${String(oldNumber).padStart(2, "0")} - Bloco ${oldBlock}`];
+}));
+const previousLayoutRoomNames = new Map(salas.map((room, index) => {
+  const oldBlockName = index < 3 ? "Kids A" : index < 6 ? "Kids B" : index < 8 ? "C" : "D";
+  const oldNumber = index < 3 ? index + 1 : index < 6 ? index - 2 : index < 8 ? index - 5 : index - 7;
+  return [room.id, `Sala ${String(oldNumber).padStart(2, "0")} - Bloco ${oldBlockName}`];
+}));
 const updateLegacyRoom = database.prepare(`
   UPDATE rooms SET name = ?, kind = ?, block = ?
   WHERE id = ? AND name = ?
@@ -142,11 +179,35 @@ const insertRoom = database.prepare(
 );
 const seedRooms = database.transaction(() => {
   for (const room of salas) {
+    const current = database.prepare("SELECT name FROM rooms WHERE id = ?").get(room.id);
+    if (current && (
+      current.name === oldSeedRoomNames.get(room.id) ||
+      current.name === previousLayoutRoomNames.get(room.id) ||
+      current.name === previousRoomNames.get(room.id)
+    )) {
+      database.prepare("UPDATE rooms SET name = ? WHERE id = ?").run(`__migrating_${room.id}`, room.id);
+    }
+  }
+  for (const room of salas) {
     const previousName = previousRoomNames.get(room.id);
     if (previousName) {
       updateLegacyRoom.run(room.name, room.kind, room.block, room.id, previousName);
     }
+    const current = database.prepare("SELECT name FROM rooms WHERE id = ?").get(room.id);
+    if (current?.name === `__migrating_${room.id}`) {
+      database.prepare("UPDATE rooms SET name = ?, kind = ?, block = ? WHERE id = ?")
+        .run(room.name, room.kind, room.block, room.id);
+    } else if (current) {
+      database.prepare("UPDATE rooms SET block = ? WHERE id = ?").run(room.block, room.id);
+    }
     insertRoom.run(room.id, room.name, room.kind, room.block);
+  }
+  for (const id of ["sala-b-09", "sala-b-10", "sala-b-11", "sala-b-12", "sala-a-09", "sala-a-10"]) {
+    const current = database.prepare("SELECT name FROM rooms WHERE id = ?").get(id);
+    if (!current) continue;
+    const hasLoans = database.prepare("SELECT EXISTS(SELECT 1 FROM loans WHERE room_id = ?) AS value").get(id).value;
+    if (hasLoans) throw new Error(`Cannot remove excess room ${id}: it has loan history.`);
+    database.prepare("DELETE FROM rooms WHERE id = ?").run(id);
   }
 });
 seedRooms();
@@ -158,7 +219,55 @@ const insertDevice = database.prepare(`
   VALUES
     (@name, @type, @brand, @total, @available, @tone, @icon, @location)
 `);
+const migrateLegacyDevices = database.transaction(() => {
+  const migrationName = "cleanup-example-devices-v1";
+  if (database.prepare("SELECT 1 FROM app_migrations WHERE name = ?").get(migrationName)) return;
+
+  const findDevice = database.prepare("SELECT id FROM devices WHERE name = ?");
+  const renameLegacyDevice = database.prepare(
+    "UPDATE devices SET name = ?, brand = ? WHERE name = ? AND brand = ?",
+  );
+  for (const [oldName, newName] of [["Lenovo - A", "Dell - A"], ["Lenovo - B", "Dell - B"]]) {
+    if (findDevice.get(oldName) && !findDevice.get(newName)) {
+      renameLegacyDevice.run(newName, "Dell", oldName, "Lenovo");
+    }
+  }
+
+  const removeUnusedExampleDevice = database.prepare(`
+    DELETE FROM devices
+    WHERE id = ? AND NOT EXISTS (
+      SELECT 1 FROM loans WHERE loans.device_id = devices.id
+    )
+  `);
+  for (const name of [
+    "Dell Latitude 5420",
+    "Lenovo ThinkPad E14",
+    "Motorola Moto G84",
+    "Samsung Book 2",
+    "Samsung Galaxy A54",
+    "Samsung Galaxy S23 FE",
+  ]) {
+    const device = findDevice.get(name);
+    if (device) removeUnusedExampleDevice.run(device.id);
+  }
+
+  database.prepare("INSERT INTO app_migrations (name, applied_at) VALUES (?, ?)")
+    .run(migrationName, new Date().toISOString());
+});
+migrateLegacyDevices();
 for (const device of aparelhos) insertDevice.run(device);
+const migrateSeededDeviceLocations = database.transaction(() => {
+  const migrationName = "sync-seeded-device-locations-v1";
+  if (database.prepare("SELECT 1 FROM app_migrations WHERE name = ?").get(migrationName)) return;
+
+  const updateLocation = database.prepare("UPDATE devices SET location = ? WHERE name = ?");
+  for (const device of aparelhos) {
+    updateLocation.run(device.location, device.name);
+  }
+  database.prepare("INSERT INTO app_migrations (name, applied_at) VALUES (?, ?)")
+    .run(migrationName, new Date().toISOString());
+});
+migrateSeededDeviceLocations();
 database.prepare(`
   UPDATE devices
   SET location = CASE

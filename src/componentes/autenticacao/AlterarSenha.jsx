@@ -63,7 +63,7 @@ export default function AlterarSenha({
       </div>
       <section className="login-panel">
         <div className="brand login-brand">
-          <div className="brand-mark">+</div>
+          <div className="brand-mark">SESI<br />SENAI</div>
           <div><strong>Agenda</strong><span>LMT</span></div>
         </div>
 

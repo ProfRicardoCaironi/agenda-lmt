@@ -1,13 +1,29 @@
 import Badge from "../componentes/comuns/Badge";
 import Icon from "../componentes/comuns/Icon";
 import exportarEmprestimos from "../utilitarios/exportarEmprestimos";
+import { useState } from "react";
 
 export default function HistoryPage({ history, canClearHistory = false, onClearHistory }) {
+  const [confirmacaoAberta, setConfirmacaoAberta] = useState(false);
+  const [apagando, setApagando] = useState(false);
+  const [erroLimpeza, setErroLimpeza] = useState("");
+
   function handleClearHistory() {
-    const confirmed = window.confirm(
-      `Apagar os ${history.length} registros de empréstimos devolvidos? Essa ação não pode ser desfeita. Empréstimos em andamento serão mantidos.`,
-    );
-    if (confirmed) onClearHistory();
+    setErroLimpeza("");
+    setConfirmacaoAberta(true);
+  }
+
+  async function confirmarLimpezaHistorico() {
+    setApagando(true);
+    setErroLimpeza("");
+    try {
+      await onClearHistory();
+      setConfirmacaoAberta(false);
+    } catch (error) {
+      setErroLimpeza(error.message || "Não foi possível apagar o histórico.");
+    } finally {
+      setApagando(false);
+    }
   }
 
   return (
@@ -82,6 +98,50 @@ export default function HistoryPage({ history, canClearHistory = false, onClearH
           </tbody>
         </table>
       </div>
+      {canClearHistory && confirmacaoAberta && (
+        <div className="modal-backdrop" onMouseDown={() => setConfirmacaoAberta(false)}>
+          <section
+            className="modal"
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="clear-history-title"
+            onMouseDown={(event) => event.stopPropagation()}
+          >
+            <button
+              className="modal-close"
+              type="button"
+              aria-label="Fechar confirmação"
+              onClick={() => setConfirmacaoAberta(false)}
+            >
+              ×
+            </button>
+            <span className="eyebrow">CONFIRMAR AÇÃO</span>
+            <h2 id="clear-history-title">Apagar histórico?</h2>
+            <p className="modal-subtitle">
+              Serão apagados {history.length} registros de empréstimos devolvidos. Essa ação não pode ser desfeita. Empréstimos em andamento serão mantidos.
+            </p>
+            {erroLimpeza && <p className="form-error" role="alert">{erroLimpeza}</p>}
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 10, marginTop: 24 }}>
+              <button
+                className="outline-button"
+                type="button"
+                disabled={apagando}
+                onClick={() => setConfirmacaoAberta(false)}
+              >
+                Cancelar
+              </button>
+              <button
+                className="primary-button"
+                type="button"
+                disabled={apagando}
+                onClick={confirmarLimpezaHistorico}
+              >
+                {apagando ? "Apagando…" : "Apagar histórico"}
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
     </div>
   );
 }

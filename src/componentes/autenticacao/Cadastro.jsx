@@ -43,7 +43,7 @@ export default function Cadastro({ onCadastrar, onVoltarLogin }) {
       </div>
       <section className="login-panel cadastro-panel">
         <div className="brand login-brand">
-          <div className="brand-mark">+</div>
+          <div className="brand-mark">SESI<br />SENAI</div>
           <div>
             <strong>Agenda</strong>
             <span>LMT</span>

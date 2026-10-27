@@ -113,7 +113,12 @@ export default function App() {
   }, [carregarDados]);
 
   async function recarregar() {
-    if (funcionario) await carregarDados(funcionario);
+    if (!funcionario) return;
+    try {
+      await carregarDados(funcionario);
+    } catch {
+      setErroOperacao("A alteração foi salva, mas não foi possível atualizar os dados. Recarregue a página.");
+    }
   }
 
   function navegar(pagina) {
@@ -220,12 +225,8 @@ export default function App() {
 
   async function apagarHistorico() {
     setErroOperacao("");
-    try {
-      await api("/admin/history", { method: "DELETE" });
-      await recarregar();
-    } catch (error) {
-      setErroOperacao(error.message);
-    }
+    await api("/admin/history", { method: "DELETE" });
+    await recarregar();
   }
 
   async function aprovarEmprestimo(id) {
@@ -399,9 +400,11 @@ export default function App() {
       rooms: dados.rooms,
     },
     loans: {
-      loans: meusEmprestimos,
+      loans: dados.loans,
       onReturn: setEmprestimoParaDevolver,
-      canReturn: (loan) => ["Em uso", "Atrasado"].includes(loan.status),
+      canReturn: (loan) =>
+        loan.ownerRm === funcionario.registro &&
+        ["Em uso", "Atrasado"].includes(loan.status),
     },
     history: {
       history: podeAcessarAdmin ? dados.history : meuHistorico,

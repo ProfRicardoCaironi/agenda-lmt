@@ -2,14 +2,13 @@ import { useState } from "react";
 
 export default function MapPage({ rooms = [] }) {
   const [selectedRoomId, setSelectedRoomId] = useState("lab-04");
-  const selectedRoom = rooms.find((room) => room.id === selectedRoomId) || rooms[0];
-  const inventoryRooms = rooms.filter((room) => room.kind === "Acervo");
-  const classroomsBlockA = rooms.filter(
-    (room) => room.kind === "Sala de aula" && room.block === "A",
+  const mapRooms = rooms.filter((room) => room.kind !== "Acervo" || room.name === "LMT");
+  const selectedRoom = mapRooms.find((room) => room.id === selectedRoomId) || mapRooms[0];
+  const inventoryRooms = mapRooms.filter((room) => room.kind === "Acervo");
+  const classroomsByBlock = (block) => mapRooms.filter(
+    (room) => room.kind === "Sala de aula" && room.block === block,
   );
-  const classroomsBlockB = rooms.filter(
-    (room) => room.kind === "Sala de aula" && room.block === "B",
-  );
+  const blockLabels = { A: "BLOCO KIDS A", B: "BLOCO KIDS B", C: "BLOCO C", D: "BLOCO D" };
 
   if (!selectedRoom) {
     return <div className="page-content empty-state">Nenhum local cadastrado.</div>;
@@ -21,12 +20,12 @@ export default function MapPage({ rooms = [] }) {
         <div>
           <span className="eyebrow">VISÃO GERAL DO CAMPUS</span>
           <h2>Mapa da escola</h2>
-          <p>Consulte os aparelhos guardados no LMT e Maker e veja o que está em uso nas salas de aula.</p>
+          <p>Consulte os aparelhos guardados no LMT e veja o que está em uso nas salas de aula.</p>
         </div>
         <div className="map-legend">
           <span>
             <i className="legend-dot in-use" />
-            Acervos LMT e Maker
+            Acervo LMT
           </span>
           <span>
             <i className="legend-dot free" />
@@ -38,29 +37,43 @@ export default function MapPage({ rooms = [] }) {
         <section className="school-map">
           <RoomBlock
             className="block-a"
-            label="ACERVOS LMT E MAKER"
+            label="ACERVO LMT"
             rooms={inventoryRooms}
             selectedRoom={selectedRoom}
             onSelect={(room) => setSelectedRoomId(room.id)}
           />
           <RoomBlock
             className="block-b"
-            label="BLOCO A · SALAS DE AULA"
-            rooms={classroomsBlockA}
+            label={`${blockLabels.A} · SALAS DE AULA`}
+            rooms={classroomsByBlock("A")}
             selectedRoom={selectedRoom}
             onSelect={(room) => setSelectedRoomId(room.id)}
           />
           <RoomBlock
             className="block-c"
-            label="BLOCO B · SALAS DE AULA"
-            rooms={classroomsBlockB}
+            label={`${blockLabels.B} · SALAS DE AULA`}
+            rooms={classroomsByBlock("B")}
+            selectedRoom={selectedRoom}
+            onSelect={(room) => setSelectedRoomId(room.id)}
+          />
+          <RoomBlock
+            className="block-d"
+            label={`${blockLabels.C} · SALAS DE AULA`}
+            rooms={classroomsByBlock("C")}
+            selectedRoom={selectedRoom}
+            onSelect={(room) => setSelectedRoomId(room.id)}
+          />
+          <RoomBlock
+            className="block-e"
+            label={`${blockLabels.D} · SALAS DE AULA`}
+            rooms={classroomsByBlock("D")}
             selectedRoom={selectedRoom}
             onSelect={(room) => setSelectedRoomId(room.id)}
           />
         </section>
         <aside className="room-detail">
           <span className="eyebrow">
-            {selectedRoom.kind === "Sala de aula" ? `BLOCO ${selectedRoom.block || "A"} · SALA SELECIONADA` : "ACERVO SELECIONADO"}
+            {selectedRoom.kind === "Sala de aula" ? `${blockLabels[selectedRoom.block || "A"]} · SALA SELECIONADA` : "ACERVO SELECIONADO"}
           </span>
           <div className="room-detail-title">
             <div className="room-pin">⌆</div>

@@ -1,6 +1,8 @@
 import Badge from "../comuns/Badge";
+import deviceVisualTone from "../../utilitarios/deviceTone.js";
 
 export default function DeviceCard({ device, onRequest }) {
+  const visualTone = deviceVisualTone(device.tone);
   const needsLocation = !["LMT", "Maker"].includes(device.location);
   const unavailable = device.available === 0 || needsLocation;
   const statusTone = unavailable
@@ -11,7 +13,7 @@ export default function DeviceCard({ device, onRequest }) {
 
   return (
     <article className="device-card">
-      <div className={`device-visual visual-${device.tone}`}>
+      <div className={`device-visual visual-${visualTone}`}>
         <span>{device.icon}</span>
         <em>{device.type}</em>
       </div>

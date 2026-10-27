@@ -1,10 +1,10 @@
 export const aparelhos = [
-  { id: 1, name: 'Dell Latitude 5420', type: 'Notebook', brand: 'Dell', total: 12, available: 12, tone: 'blue', icon: '▣', location: 'Maker' },
-  { id: 2, name: 'Lenovo ThinkPad E14', type: 'Notebook', brand: 'Lenovo', total: 10, available: 10, tone: 'red', icon: '▣', location: 'LMT' },
-  { id: 3, name: 'Samsung Book 2', type: 'Notebook', brand: 'Samsung', total: 8, available: 8, tone: 'dark', icon: '▣', location: 'Maker' },
-  { id: 4, name: 'Samsung Galaxy A54', type: 'Celular', brand: 'Samsung', total: 18, available: 18, tone: 'green', icon: '▯', location: 'LMT' },
-  { id: 5, name: 'Motorola Moto G84', type: 'Celular', brand: 'Motorola', total: 14, available: 14, tone: 'purple', icon: '▯', location: 'Maker' },
-  { id: 6, name: 'Samsung Galaxy S23 FE', type: 'Celular', brand: 'Samsung', total: 6, available: 6, tone: 'orange', icon: '▯', location: 'LMT' },
+  { id: 1, name: 'Dell - A', type: 'Notebook', brand: 'Dell', total: 35, available: 35, tone: 'Azul - tag: preta', icon: '▣', location: 'LMT' },
+  { id: 2, name: 'Dell - B', type: 'Notebook', brand: 'Dell', total: 36, available: 36, tone: 'Azul - tag: branca', icon: '▣', location: 'LMT' },
+  { id: 3, name: 'Positivo', type: 'Notebook', brand: 'Positivo', total: 16, available: 16, tone: 'Preto', icon: '▣', location: 'LMT' },
+  { id: 4, name: 'Xaiomi Redmi - 11', type: 'Celular', brand: 'Xaiomi', total: 18, available: 18, tone: 'cinza', icon: '▯', location: 'LMT' },
+  { id: 5, name: 'Xaiomi Redmi - 12', type: 'Celular', brand: 'Xaiomi', total: 14, available: 14, tone: 'Preto', icon: '▯', location: 'LMT' },
+
 ]
 
 export const emprestimosAtuais = []
@@ -22,12 +22,28 @@ const salasLegadas = [
   'auditorio',
 ]
 
-export const salas = Array.from({ length: 24 }, (_value, index) => {
-  const block = index < 12 ? 'A' : 'B'
-  const number = (index % 12) + 1
+const blocosSalas = [
+  ...Array(3).fill('A'),
+  ...Array(3).fill('B'),
+  ...Array(2).fill('C'),
+  ...Array(10).fill('D'),
+]
+
+const idsSalas = [
+  ...salasLegadas,
+  'sala-a-11',
+  'sala-a-12',
+  ...Array.from({ length: 8 }, (_value, index) => `sala-b-${String(index + 1).padStart(2, '0')}`),
+]
+
+export const salas = Array.from({ length: 18 }, (_value, index) => {
+  const block = blocosSalas[index]
+  const blockName = { A: 'Kids A', B: 'Kids B', C: 'C', D: 'D' }[block]
+  const number = blocosSalas.slice(0, index).filter((roomBlock) => roomBlock === block).length + 1
+  const id = idsSalas[index]
   return {
-    id: salasLegadas[index] || `sala-${block.toLowerCase()}-${String(number).padStart(2, '0')}`,
-    name: `Sala ${String(number).padStart(2, '0')} - Bloco ${block}`,
+    id,
+    name: `Sala ${String(number).padStart(2, '0')} - Bloco ${blockName}`,
     kind: 'Sala de aula',
     block,
     devices: ['Livre'],

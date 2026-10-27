@@ -4,13 +4,18 @@ import { itensNavegacao } from '../../dados/mockData'
 export default function Sidebar({ active, onNavigate, onLogout }) {
   return (
     <aside className="sidebar">
-      <div className="brand">
-        <div className="brand-mark">+</div>
+      <button
+        className="brand"
+        type="button"
+        onClick={() => onNavigate("home")}
+        aria-label="Voltar para a Home"
+      >
+        <div className="brand-mark">SESI<br />SENAI</div>
         <div>
           <strong>Agenda</strong>
           <span>LMT</span>
         </div>
-      </div>
+      </button>
       <div className="menu-label">MENU PRINCIPAL</div>
       <nav id="primary-navigation" aria-label="Navegação principal">
         {itensNavegacao.map(([id, label]) => (

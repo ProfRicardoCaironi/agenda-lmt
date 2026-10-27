@@ -163,6 +163,7 @@ test("authenticates, enforces admin permissions and persists lending workflows",
   });
   assert.equal(publicUserLogin.response.status, 200);
   assert.equal(publicUserLogin.result.user.funcao, "Professor(a)");
+  const publicUserCookie = publicUserLogin.response.headers.get("set-cookie").split(";")[0];
 
   const adminLogin = await api("/api/auth/login", {
     method: "POST",
@@ -445,9 +446,11 @@ test("authenticates, enforces admin permissions and persists lending workflows",
   assert.ok(rooms.result.rooms.filter((room) => room.kind !== "Acervo")
     .every((room) => room.kind === "Sala de aula"));
   const classrooms = rooms.result.rooms.filter((room) => room.kind === "Sala de aula");
-  assert.equal(classrooms.length, 24);
-  assert.equal(classrooms.filter((room) => room.block === "A").length, 12);
-  assert.equal(classrooms.filter((room) => room.block === "B").length, 12);
+  assert.equal(classrooms.length, 18);
+  assert.equal(classrooms.filter((room) => room.block === "A").length, 3);
+  assert.equal(classrooms.filter((room) => room.block === "B").length, 3);
+  assert.equal(classrooms.filter((room) => room.block === "C").length, 2);
+  assert.equal(classrooms.filter((room) => room.block === "D").length, 10);
   const salaAulaId = classrooms.find((room) => room.id === "lab-04").id;
 
   const fullBlockRoomCreation = await api("/api/admin/rooms", {
@@ -528,6 +531,12 @@ test("authenticates, enforces admin permissions and persists lending workflows",
   });
   assert.equal(loanRequest.response.status, 201);
 
+  const sharedLoans = await api("/api/loans", { cookie: publicUserCookie });
+  assert.equal(
+    sharedLoans.result.loans.some((loan) => loan.id === loanRequest.result.id),
+    true,
+  );
+
   const requestedLoans = await api("/api/loans", { cookie: staffCookie });
   assert.equal(requestedLoans.result.loans[0].status, "Em uso");
   assert.equal(
@@ -546,12 +555,12 @@ test("authenticates, enforces admin permissions and persists lending workflows",
   const occupiedRoom = occupiedRooms.result.rooms.find((room) => room.id === salaAulaId);
   assert.equal(occupiedRoom.loans.length, 1);
   assert.equal(occupiedRoom.loans[0].id, loanRequest.result.id);
-  assert.equal(occupiedRoom.loans[0].device, "Dell Latitude 5420");
+  assert.equal(occupiedRoom.loans[0].device, "Dell - A");
   assert.equal(occupiedRoom.loans[0].qty, 2);
   assert.equal("responsible" in occupiedRoom.loans[0], false);
 
   const devices = await api("/api/devices", { cookie: staffCookie });
-  assert.equal(devices.result.devices.find((device) => device.id === 1).available, 10);
+  assert.equal(devices.result.devices.find((device) => device.id === 1).available, 33);
 
   const returned = await api(`/api/loans/${loanRequest.result.id}/return`, {
     method: "POST",
@@ -611,7 +620,7 @@ test("authenticates, enforces admin permissions and persists lending workflows",
   assert.ok(activities.result.activities.some((activity) => activity.mensagem.includes("Empréstimo registrado")));
 
   const finalAvailability = await api("/api/devices", { cookie: staffCookie });
-  assert.equal(finalAvailability.result.devices.find((device) => device.id === 1).available, 12);
+  assert.equal(finalAvailability.result.devices.find((device) => device.id === 1).available, 35);
 
   const adminLoan = await api("/api/loans", {
     method: "POST",
@@ -628,7 +637,7 @@ test("authenticates, enforces admin permissions and persists lending workflows",
   const adminLoanList = await api("/api/loans", { cookie: adminCookie });
   assert.equal(adminLoanList.result.loans[0].status, "Em uso");
   const adminAvailability = await api("/api/devices", { cookie: adminCookie });
-  assert.equal(adminAvailability.result.devices.find((device) => device.id === 1).available, 11);
+  assert.equal(adminAvailability.result.devices.find((device) => device.id === 1).available, 34);
   const adminReturn = await api(`/api/loans/${adminLoan.result.id}/return`, {
     method: "POST",
     cookie: adminCookie,
@@ -749,11 +758,11 @@ test("retains accounts, inventory and loan history after a server restart", asyn
   adminCookie = login.response.headers.get("set-cookie").split(";")[0];
 
   const inventory = await api("/api/devices", { cookie: adminCookie });
-  assert.equal(inventory.result.devices.find((device) => device.id === 1).available, 12);
-  assert.ok(inventory.result.devices.some((device) => device.name === "Dell Latitude 5420"));
+  assert.equal(inventory.result.devices.find((device) => device.id === 1).available, 35);
+  assert.ok(inventory.result.devices.some((device) => device.name === "Dell - A"));
 
   const persistedHistory = await api("/api/history", { cookie: adminCookie });
-  assert.equal(persistedHistory.result.history[0].device, "Dell Latitude 5420");
+  assert.equal(persistedHistory.result.history[0].device, "Dell - A");
 });
 
 test("limits repeated failed logins to a 30-second window", async () => {
