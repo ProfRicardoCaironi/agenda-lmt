@@ -1,8 +1,11 @@
 import Badge from "../comuns/Badge";
+import DeviceIcon from "../comuns/DeviceIcon";
 import deviceVisualTone from "../../utilitarios/deviceTone.js";
+import imagemAparelho from "../../utilitarios/imagemAparelho.js";
 
 export default function DeviceCard({ device, onRequest }) {
   const visualTone = deviceVisualTone(device.tone);
+  const photo = imagemAparelho(device);
   const needsLocation = !["LMT", "Maker"].includes(device.location);
   const unavailable = device.available === 0 || needsLocation;
   const statusTone = unavailable
@@ -12,9 +15,17 @@ export default function DeviceCard({ device, onRequest }) {
       : "green";
 
   return (
-    <article className="device-card">
-      <div className={`device-visual visual-${visualTone}`}>
-        <span>{device.icon}</span>
+    <article className={`device-card device-card-${visualTone}${photo ? " device-card-has-photo" : ""}`}>
+      <div className={`device-visual visual-${visualTone}${photo ? " device-visual-photo" : ""}`}>
+        {photo ? (
+          <img
+            className={`device-photo${device.type === "Notebook" ? " device-photo-landscape" : ""}${device.brand.toLowerCase() === "positivo" ? " device-photo-positive" : ""}`}
+            src={photo}
+            alt={`${device.brand} ${device.name}`}
+          />
+        ) : (
+          <DeviceIcon type={device.type} name={device.name} />
+        )}
         <em>{device.type}</em>
       </div>
       <div className="device-card-body">

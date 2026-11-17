@@ -6,11 +6,21 @@ import express from "express";
 import bcrypt from "bcryptjs";
 import nodemailer from "nodemailer";
 import { rateLimit } from "express-rate-limit";
-import { adminRoles, database, publicRoles } from "./database.js";
+import {
+  adminRoles,
+  database,
+  databasePath,
+  developerAccessEnabled,
+  publicRoles,
+} from "./database.js";
 import { criarDataHorarioEscolar, fusoHorarioEscolar, partesHorarioEscolar } from "../src/utilitarios/horarioEscolar.js";
 
 const app = express();
-const port = Number(process.env.PORT || 3003);
+const portValue = process.env.PORT?.trim() || "3003";
+const port = Number(portValue);
+if (!Number.isInteger(port) || port < 1 || port > 65535) {
+  throw new Error("PORT must be an integer between 1 and 65535.");
+}
 const trustProxyHops = process.env.TRUST_PROXY_HOPS?.trim();
 if (trustProxyHops) {
   const hops = Number(trustProxyHops);
@@ -25,13 +35,28 @@ const production = process.env.NODE_ENV === "production";
 const host = process.env.HOST || (production ? "0.0.0.0" : "127.0.0.1");
 const dirname = path.dirname(fileURLToPath(import.meta.url));
 const projectRoot = path.resolve(dirname, "..");
+const backupDirectory = path.resolve(
+  process.env.BACKUP_DIRECTORY || path.join(path.dirname(databasePath), "backups"),
+);
+const backupIntervalMs = 24 * 60 * 60 * 1000;
+const reminderIntervalMs = 5 * 60 * 1000;
+const reminderWindowMs = 24 * 60 * 60 * 1000;
 const emailPattern = /^[^\s@]+@senaisp\.edu\.br$/i;
-const rmPattern = /^\d{7}$/;
+const rfPattern = /^\d{7}$/;
+const maxProfilePhotoDataUrlLength =
+  "data:image/jpeg;base64,".length + Math.ceil((180 * 1024) / 3) * 4;
 const smtpHost = process.env.SMTP_HOST?.trim();
 const smtpPort = Number(process.env.SMTP_PORT);
 const smtpUser = process.env.SMTP_USER?.trim();
 const smtpPassword = process.env.SMTP_PASSWORD;
 const smtpFrom = process.env.SMTP_FROM?.trim();
+const smtpSecure = process.env.SMTP_SECURE?.trim().toLowerCase();
+if (smtpSecure && !["true", "false"].includes(smtpSecure)) {
+  throw new Error("SMTP_SECURE must be either true or false.");
+}
+if (production && process.env.EXPOSE_PASSWORD_RESET_CODE === "true") {
+  throw new Error("EXPOSE_PASSWORD_RESET_CODE must not be enabled in production.");
+}
 const exposePasswordResetCode =
   !production &&
   !smtpHost &&
@@ -40,9 +65,6 @@ const exposePasswordResetCode =
     host === "127.0.0.1" ||
     host === "::1"
   );
-const developerAccessEnabled =
-  !production &&
-  /^\d{4}$/.test(process.env.DEV_ADMIN_RM || "");
 if (
   (production || smtpHost) &&
   (!smtpHost || !Number.isInteger(smtpPort) || smtpPort < 1 || smtpPort > 65535 || !smtpFrom)
@@ -56,7 +78,7 @@ const mailer = smtpHost
   ? nodemailer.createTransport({
     host: smtpHost,
     port: smtpPort,
-    secure: process.env.SMTP_SECURE === "true" || smtpPort === 465,
+    secure: smtpSecure === "true" || smtpPort === 465,
     ...(smtpUser ? { auth: { user: smtpUser, pass: smtpPassword } } : {}),
   })
   : null;
@@ -67,7 +89,11 @@ function isValidPassword(password) {
     Buffer.byteLength(password, "utf8") <= 72;
 }
 
-function isValidAccount({ nome, email, funcao, rm, password }) {
+function getRf(payload) {
+  return payload && Object.hasOwn(payload, "rf") ? payload.rf : payload?.rm;
+}
+
+function isValidAccount({ nome, email, funcao, rf, password }) {
   return typeof nome === "string" &&
     Boolean(nome.trim()) &&
     nome.trim().length <= 120 &&
@@ -75,14 +101,24 @@ function isValidAccount({ nome, email, funcao, rm, password }) {
     Boolean(email.trim()) &&
     email.trim().length <= 254 &&
     emailPattern.test(email.trim()) &&
-    typeof rm === "string" &&
-    rmPattern.test(rm.trim()) &&
+    typeof rf === "string" &&
+    rfPattern.test(rf.trim()) &&
     isValidPassword(password) &&
     (publicRoles.has(funcao) || adminRoles.has(funcao));
 }
 
 function formatInSchoolTime(date, options) {
   return date.toLocaleString("pt-BR", { ...options, timeZone: fusoHorarioEscolar });
+}
+
+function formatDueAt(date) {
+  return formatInSchoolTime(date, {
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
 }
 
 async function sendPasswordResetEmail(email, code) {
@@ -94,6 +130,103 @@ async function sendPasswordResetEmail(email, code) {
     text: `Seu código para redefinir a senha do Agenda LMT é ${code}. Ele expira em 15 minutos.`,
   });
   return true;
+}
+
+async function sendLoanReminderEmail(loan, reminderType, dueAt) {
+  const isOverdue = reminderType === "overdue";
+  await mailer.sendMail({
+    from: smtpFrom,
+    to: loan.email,
+    subject: isOverdue
+      ? "Empréstimo em atraso - Agenda LMT"
+      : "Lembrete de devolução - Agenda LMT",
+    text: isOverdue
+      ? `Olá, ${loan.user_name}. A devolução de ${loan.qty} unidade(s) de ${loan.device_name}, usada(s) em ${loan.room_name}, está atrasada desde ${formatDueAt(dueAt)}.`
+      : `Olá, ${loan.user_name}. Lembre-se de devolver ${loan.qty} unidade(s) de ${loan.device_name}, usada(s) em ${loan.room_name}, até ${formatDueAt(dueAt)}.`,
+  });
+}
+
+async function createDatabaseBackup() {
+  await fs.promises.mkdir(backupDirectory, { recursive: true });
+  const timestamp = new Date().toISOString().replaceAll(":", "-");
+  const backupPath = path.join(backupDirectory, `sesi-${timestamp}.db`);
+  await database.backup(backupPath);
+
+  const backupFiles = (await fs.promises.readdir(backupDirectory))
+    .filter((name) => /^sesi-.*\.db$/.test(name))
+    .sort()
+    .reverse();
+  await Promise.all(
+    backupFiles.slice(7).map((name) =>
+      fs.promises.unlink(path.join(backupDirectory, name)),
+    ),
+  );
+  console.info(`SQLite backup created: ${backupPath}`);
+}
+
+let creatingBackup = false;
+async function runDatabaseBackup() {
+  if (creatingBackup) return;
+  creatingBackup = true;
+  try {
+    await createDatabaseBackup();
+  } catch (error) {
+    console.error("Unable to create SQLite backup.", error);
+  } finally {
+    creatingBackup = false;
+  }
+}
+
+let sendingLoanReminders = false;
+async function runLoanReminderEmails() {
+  if (!mailer || sendingLoanReminders) return;
+  sendingLoanReminders = true;
+  try {
+    const now = Date.now();
+    const loans = database.prepare(`
+      SELECT loans.id, loans.created_at, loans.return_time, loans.due_at,
+        loans.qty, users.name AS user_name, users.email,
+        devices.name AS device_name, rooms.name AS room_name
+      FROM loans
+      JOIN users ON users.id = loans.owner_id
+      JOIN devices ON devices.id = loans.device_id
+      JOIN rooms ON rooms.id = loans.room_id
+      WHERE loans.status = 'Em uso' AND users.active = 1
+    `).all();
+
+    for (const loan of loans) {
+      const dueAt = loan.due_at
+        ? new Date(loan.due_at)
+        : localDateTime(loan.created_at, loan.return_time);
+      const dueTime = dueAt.getTime();
+      const reminderType = dueTime <= now
+        ? "overdue"
+        : dueTime <= now + reminderWindowMs
+          ? "due-soon"
+          : null;
+      if (!reminderType) continue;
+
+      const alreadySent = database.prepare(`
+        SELECT 1 FROM loan_reminder_emails
+        WHERE loan_id = ? AND reminder_type = ?
+      `).get(loan.id, reminderType);
+      if (alreadySent) continue;
+
+      try {
+        await sendLoanReminderEmail(loan, reminderType, dueAt);
+        database.prepare(`
+          INSERT OR IGNORE INTO loan_reminder_emails (loan_id, reminder_type, sent_at)
+          VALUES (?, ?, ?)
+        `).run(loan.id, reminderType, new Date().toISOString());
+      } catch (error) {
+        console.error(`Unable to send ${reminderType} reminder for loan ${loan.id}.`, error);
+      }
+    }
+  } catch (error) {
+    console.error("Unable to check scheduled loan reminders.", error);
+  } finally {
+    sendingLoanReminders = false;
+  }
 }
 
 function isLoopbackAddress(address) {
@@ -202,14 +335,15 @@ app.use((request, response, next) => {
 });
 
 const findUserById = database.prepare(`
-  SELECT id, rm, name, email, role, active, is_dev, requested_admin_role, avatar
+  SELECT id, rf, name, email, role, active, is_dev, requested_admin_role, avatar
   FROM users WHERE id = ?
 `);
 
 function publicUser(user) {
   return {
     id: user.id,
-    registro: user.rm,
+    rf: user.rf,
+    registro: user.rf,
     nome: user.name,
     email: user.email,
     foto: user.avatar || null,
@@ -283,14 +417,18 @@ function localDateTime(isoDate, time) {
 }
 
 function serializeLoan(row) {
+  const dueAt = row.due_at || localDateTime(row.created_at, row.return_time).toISOString();
   const overdue =
     row.status === "Em uso" &&
-    new Date(row.due_at || localDateTime(row.created_at, row.return_time)).getTime() < Date.now();
+    new Date(dueAt).getTime() < Date.now();
   const status = overdue ? "Atrasado" : row.status;
-  const dueDate = row.due_at ? new Date(row.due_at) : null;
+  const dueDate = new Date(dueAt);
+  const createdAt = new Date(row.created_at);
+  const createdSchoolTime = partesHorarioEscolar(createdAt);
   return {
     id: row.id,
-    ownerRm: row.owner_rm,
+    ownerRf: row.owner_rf,
+    ownerRm: row.owner_rf,
     deviceId: row.device_id,
     device: row.device,
     responsible: row.responsible,
@@ -298,17 +436,11 @@ function serializeLoan(row) {
     room: row.room,
     roomId: row.room_id,
     department: row.department,
-    date: `${formatInSchoolTime(new Date(row.created_at), { dateStyle: "short" })} às ${formatInSchoolTime(new Date(row.created_at), { hour: "2-digit", minute: "2-digit" })}`,
-    returnTime: dueDate
-      ? formatInSchoolTime(dueDate, {
-        day: "2-digit",
-        month: "2-digit",
-        year: "numeric",
-        hour: "2-digit",
-        minute: "2-digit",
-      })
-      : row.return_time,
-    dueAt: row.due_at,
+    createdAt: createdAt.toISOString(),
+    createdDate: `${createdSchoolTime.year}-${String(createdSchoolTime.month).padStart(2, "0")}-${String(createdSchoolTime.day).padStart(2, "0")}`,
+    date: `${formatInSchoolTime(createdAt, { dateStyle: "short" })} às ${formatInSchoolTime(createdAt, { hour: "2-digit", minute: "2-digit" })}`,
+    returnTime: row.due_at ? formatDueAt(dueDate) : row.return_time,
+    dueAt,
     status,
     statusTone:
       status === "Pendente"
@@ -324,7 +456,7 @@ function serializeLoan(row) {
 
 const loanSelect = `
   SELECT
-    loans.id, loans.owner_id, users.rm AS owner_rm, loans.device_id,
+    loans.id, loans.owner_id, users.rf AS owner_rf, loans.device_id,
     devices.name AS device, loans.responsible, loans.qty,
     rooms.name AS room, rooms.id AS room_id, loans.department,
     loans.created_at, loans.return_time, loans.due_at, loans.status, loans.returned_at
@@ -356,10 +488,11 @@ app.post("/api/auth/register", registrationLimiter, async (request, response) =>
     });
   }
 
-  const { nome, email, funcao, rm, password } = request.body || {};
-  if (!isValidAccount({ nome, email, funcao, rm, password })) {
+  const { nome, email, funcao, password } = request.body || {};
+  const rf = getRf(request.body);
+  if (!isValidAccount({ nome, email, funcao, rf, password })) {
     return response.status(400).json({
-      error: "Informe nome, e-mail @senaisp.edu.br, RM com 7 dígitos, função válida e senha com pelo menos 12 caracteres.",
+      error: "Informe nome, e-mail @senaisp.edu.br, registro funcional com 7 dígitos, função válida e senha com pelo menos 12 caracteres.",
     });
   }
 
@@ -368,11 +501,11 @@ app.post("/api/auth/register", registrationLimiter, async (request, response) =>
     const normalizedEmail = email.trim().toLowerCase();
     database.prepare(`
       INSERT INTO users (
-        rm, name, email, role, password_hash, requested_admin_role, password_updated_at
+        rf, name, email, role, password_hash, requested_admin_role, password_updated_at
       )
       VALUES (?, ?, ?, ?, ?, ?, ?)
     `).run(
-      rm.trim(),
+      rf.trim(),
       nome.trim(),
       normalizedEmail,
       adminRoles.has(funcao) ? "Outro" : funcao,
@@ -381,30 +514,31 @@ app.post("/api/auth/register", registrationLimiter, async (request, response) =>
       new Date().toISOString(),
     );
     response.status(201).json({
-      message: "Cadastro concluído. Você já pode entrar com seu RM e senha.",
+      message: "Cadastro concluído. Você já pode entrar com seu registro funcional e senha.",
       email: normalizedEmail,
     });
   } catch (error) {
     if (error.code === "SQLITE_CONSTRAINT_UNIQUE") {
-      return response.status(409).json({ error: "RM ou e-mail já cadastrado." });
+      return response.status(409).json({ error: "Registro funcional ou e-mail já cadastrado." });
     }
     throw error;
   }
 });
 
 app.post("/api/auth/login", authenticationLimiter, async (request, response) => {
-  const { rm, password } = request.body || {};
-  if (typeof rm !== "string" || typeof password !== "string" || Buffer.byteLength(password, "utf8") > 72) {
-    return response.status(400).json({ error: "Informe RM e senha." });
+  const { password } = request.body || {};
+  const rf = getRf(request.body);
+  if (typeof rf !== "string" || typeof password !== "string" || Buffer.byteLength(password, "utf8") > 72) {
+    return response.status(400).json({ error: "Informe registro funcional e senha." });
   }
   const user = database.prepare(`
-    SELECT id, rm, name, email, role, active, is_dev, requested_admin_role,
+    SELECT id, rf, name, email, role, active, is_dev, requested_admin_role,
       avatar, password_hash, password_updated_at
-    FROM users WHERE rm = ? COLLATE NOCASE AND is_dev = 0
-  `).get(rm.trim());
+    FROM users WHERE rf = ? COLLATE NOCASE AND is_dev = 0
+  `).get(rf.trim());
 
   if (!user || !user.active || !(await bcrypt.compare(password, user.password_hash))) {
-    return response.status(401).json({ error: "RM ou senha incorretos." });
+    return response.status(401).json({ error: "Registro funcional ou senha incorretos." });
   }
   if (!user.password_updated_at) {
     return response.status(428).json({
@@ -419,16 +553,16 @@ app.post("/api/dev/auth/login", developerAuthenticationLimiter, async (request, 
   if (!developerAccessEnabled || !isLoopbackAddress(request.socket.remoteAddress)) {
     return response.status(404).json({ error: "Acesso de desenvolvedor indisponível." });
   }
-  const { rm } = request.body || {};
-  if (typeof rm !== "string" || !/^\d{4}$/.test(rm.trim())) {
-    return response.status(400).json({ error: "Informe o RM dev com exatamente 4 dígitos." });
+  const rf = getRf(request.body);
+  if (typeof rf !== "string" || !/^\d{4}$/.test(rf.trim())) {
+    return response.status(400).json({ error: "Informe o código de desenvolvedor com exatamente 4 dígitos." });
   }
   const user = database.prepare(`
-    SELECT id, rm, name, email, role, active, is_dev, avatar
-    FROM users WHERE rm = ? COLLATE NOCASE AND is_dev = 1
-  `).get(rm.trim());
+    SELECT id, rf, name, email, role, active, is_dev, avatar
+    FROM users WHERE rf = ? COLLATE NOCASE AND is_dev = 1
+  `).get(rf.trim());
   if (!user || !user.active) {
-    return response.status(401).json({ error: "RM dev incorreto." });
+    return response.status(401).json({ error: "Código de desenvolvedor incorreto." });
   }
   issueSession(user, response);
   response.json({ user: publicUser(user) });
@@ -439,25 +573,26 @@ app.get("/api/auth/me", requireAuth, (request, response) => {
 });
 
 app.post("/api/auth/change-password", passwordChangeLimiter, async (request, response) => {
-  const { rm, currentPassword, newPassword } = request.body || {};
+  const { currentPassword, newPassword } = request.body || {};
+  const rf = getRf(request.body);
   if (
-    typeof rm !== "string" || !rmPattern.test(rm.trim()) ||
+    typeof rf !== "string" || !rfPattern.test(rf.trim()) ||
     typeof currentPassword !== "string" ||
     Buffer.byteLength(currentPassword, "utf8") > 72 ||
     typeof newPassword !== "string" ||
     !isValidPassword(newPassword)
   ) {
     return response.status(400).json({
-      error: "Informe RM com 7 dígitos, senha atual e nova senha com pelo menos 12 caracteres.",
+      error: "Informe o registro funcional com 7 dígitos, a senha atual e uma nova senha com pelo menos 12 caracteres.",
     });
   }
 
   const user = database.prepare(`
     SELECT id, password_hash FROM users
-    WHERE rm = ? COLLATE NOCASE AND active = 1 AND is_dev = 0
-  `).get(rm.trim());
+    WHERE rf = ? COLLATE NOCASE AND active = 1 AND is_dev = 0
+  `).get(rf.trim());
   if (!user || !(await bcrypt.compare(currentPassword, user.password_hash))) {
-    return response.status(400).json({ error: "RM ou senha atual incorretos." });
+    return response.status(400).json({ error: "Registro funcional ou senha atual incorretos." });
   }
 
   const passwordHash = await bcrypt.hash(newPassword, 12);
@@ -469,16 +604,16 @@ app.post("/api/auth/change-password", passwordChangeLimiter, async (request, res
 });
 
 app.post("/api/auth/password-reset/request", passwordResetRequestLimiter, async (request, response) => {
-  const { rm } = request.body || {};
-  if (typeof rm !== "string" || !rmPattern.test(rm.trim())) {
-    return response.status(400).json({ error: "Informe um RM válido com 7 dígitos." });
+  const rf = getRf(request.body);
+  if (typeof rf !== "string" || !rfPattern.test(rf.trim())) {
+    return response.status(400).json({ error: "Informe um registro funcional válido com 7 dígitos." });
   }
   const genericMessage =
-    "Se houver uma conta ativa associada a esse RM, enviaremos um código ao e-mail institucional cadastrado.";
+    "Se houver uma conta ativa associada a esse registro funcional, enviaremos um código ao e-mail institucional cadastrado.";
   const user = database.prepare(`
     SELECT id, email FROM users
-    WHERE rm = ? COLLATE NOCASE AND active = 1 AND is_dev = 0
-  `).get(rm.trim());
+    WHERE rf = ? COLLATE NOCASE AND active = 1 AND is_dev = 0
+  `).get(rf.trim());
   if (!user) return response.json({ message: genericMessage });
 
   const code = String(randomInt(100000, 1000000));
@@ -509,14 +644,15 @@ app.post("/api/auth/password-reset/request", passwordResetRequestLimiter, async 
 });
 
 app.post("/api/auth/password-reset/confirm", passwordResetLimiter, async (request, response) => {
-  const { rm, code, newPassword } = request.body || {};
+  const { code, newPassword } = request.body || {};
+  const rf = getRf(request.body);
   if (
-    typeof rm !== "string" || !rmPattern.test(rm.trim()) ||
+    typeof rf !== "string" || !rfPattern.test(rf.trim()) ||
     typeof code !== "string" || !/^\d{6}$/.test(code) ||
     typeof newPassword !== "string" || !isValidPassword(newPassword)
   ) {
     return response.status(400).json({
-      error: "Informe RM, código de 6 dígitos e senha com pelo menos 12 caracteres.",
+      error: "Informe o registro funcional, o código de 6 dígitos e uma senha com pelo menos 12 caracteres.",
     });
   }
   const reset = database.prepare(`
@@ -524,8 +660,8 @@ app.post("/api/auth/password-reset/confirm", passwordResetLimiter, async (reques
       password_resets.expires_at, password_resets.attempts
     FROM password_resets
     JOIN users ON users.id = password_resets.user_id
-    WHERE users.rm = ? COLLATE NOCASE AND users.active = 1 AND users.is_dev = 0
-  `).get(rm.trim());
+    WHERE users.rf = ? COLLATE NOCASE AND users.active = 1 AND users.is_dev = 0
+  `).get(rf.trim());
   const invalidCode = () => response.status(400).json({
     error: "Código inválido ou expirado. Solicite um novo código.",
   });
@@ -569,7 +705,7 @@ app.put("/api/auth/profile", requireAuth, (request, response) => {
     typeof nome !== "string" || !nome.trim() || nome.trim().length > 120 ||
     (foto !== null && (
       typeof foto !== "string" ||
-      foto.length > 245_760 ||
+      foto.length > maxProfilePhotoDataUrlLength ||
       !/^data:image\/(jpeg|png|webp);base64,([A-Za-z0-9+/]+={0,2})$/.test(foto)
     ))
   ) return response.status(400).json({ error: "Informe um nome válido e uma foto JPEG, PNG ou WebP de até 180 KB." });
@@ -613,14 +749,19 @@ app.get("/api/devices", requireAuth, (_request, response) => {
   response.json({ devices });
 });
 
-app.get("/api/rooms", requireAuth, (_request, response) => {
+app.get("/api/rooms", requireAuth, (request, response) => {
+  const canSeeAllLoans = adminRoles.has(request.user.role);
   const roomsList = database.prepare("SELECT * FROM rooms ORDER BY name").all();
   const inventoryDevices = database.prepare("SELECT name, location, total, available FROM devices ORDER BY name").all();
   const activeLoans = database.prepare(`
     ${loanSelect}
     WHERE loans.status = 'Em uso'
+      AND (? = 1 OR loans.owner_id = ?)
     ORDER BY loans.created_at DESC
-  `).all().map(serializeLoan);
+  `).all(canSeeAllLoans ? 1 : 0, request.user.id).map(serializeLoan);
+  const occupiedRoomIds = new Set(database.prepare(`
+    SELECT DISTINCT room_id FROM loans WHERE status = 'Em uso'
+  `).all().map(({ room_id }) => room_id));
   const inventoryRooms = ["LMT", "Maker"].map((location) => ({
     id: `acervo-${location.toLowerCase()}`,
     name: location,
@@ -636,6 +777,7 @@ app.get("/api/rooms", requireAuth, (_request, response) => {
         const roomLoans = activeLoans.filter((loan) => loan.roomId === room.id);
         return {
           ...room,
+          isOccupied: occupiedRoomIds.has(room.id),
           loans: roomLoans.map((loan) => ({
             id: loan.id,
             device: loan.device,
@@ -645,7 +787,7 @@ app.get("/api/rooms", requireAuth, (_request, response) => {
           })),
           devices: roomLoans.length
             ? roomLoans.map((loan) => `${loan.qty} ${loan.device}`)
-            : ["Livre"],
+            : occupiedRoomIds.has(room.id) ? ["Em uso"] : ["Livre"],
         };
       }),
       ...inventoryRooms,
@@ -654,12 +796,31 @@ app.get("/api/rooms", requireAuth, (_request, response) => {
 });
 
 app.get(["/api/loans", "/api/loans/recent"], requireAuth, (_request, response) => {
+  const canSeeAllLoans = adminRoles.has(_request.user.role);
   const rows = database.prepare(`
     ${loanSelect}
     WHERE loans.status IN ('Pendente', 'Em uso', 'Recusado')
+      AND (? = 1 OR loans.owner_id = ?)
     ORDER BY loans.created_at DESC
-  `).all();
+  `).all(canSeeAllLoans ? 1 : 0, _request.user.id);
   response.json({ loans: rows.map(serializeLoan) });
+});
+
+app.get("/api/notifications", requireAuth, (request, response) => {
+  const canSeeAllLoans = adminRoles.has(request.user.role);
+  const now = Date.now();
+  const reminders = database.prepare(`
+    ${loanSelect}
+    WHERE loans.status = 'Em uso'
+      AND (? = 1 OR loans.owner_id = ?)
+    ORDER BY loans.due_at ASC, loans.created_at DESC
+  `).all(canSeeAllLoans ? 1 : 0, request.user.id)
+    .map(serializeLoan)
+    .filter((loan) => {
+      const dueTime = Date.parse(loan.dueAt);
+      return Number.isFinite(dueTime) && dueTime <= now + reminderWindowMs;
+    });
+  response.json({ reminders });
 });
 
 app.get("/api/history", requireAuth, (request, response) => {
@@ -987,7 +1148,7 @@ app.get("/api/admin/activities", requireAuth, requireAdmin, (_request, response)
 
 app.get("/api/admin/users", requireAuth, requireAdmin, (_request, response) => {
   const users = database.prepare(`
-    SELECT id, rm AS registro, name AS nome, email, role AS funcao,
+    SELECT id, rf, rf AS registro, name AS nome, email, role AS funcao,
       requested_admin_role AS requestedRole, active
     FROM users WHERE is_dev = 0 ORDER BY name
   `).all();
@@ -1109,21 +1270,22 @@ app.delete("/api/admin/rooms/:id", requireAuth, requireAdmin, (request, response
 });
 
 app.post("/api/admin/users", requireAuth, requireAdmin, async (request, response) => {
-  const { nome, email, funcao, rm, password } = request.body || {};
-  if (!isValidAccount({ nome, email, funcao, rm, password })) {
-    return response.status(400).json({ error: "Dados inválidos. Use RM de 7 dígitos, e-mail @senaisp.edu.br e senha com pelo menos 12 caracteres." });
+  const { nome, email, funcao, password } = request.body || {};
+  const rf = getRf(request.body);
+  if (!isValidAccount({ nome, email, funcao, rf, password })) {
+    return response.status(400).json({ error: "Dados inválidos. Use registro funcional de 7 dígitos, e-mail @senaisp.edu.br e senha com pelo menos 12 caracteres." });
   }
   try {
     const passwordHash = await bcrypt.hash(password, 12);
     const result = database.prepare(`
-      INSERT INTO users (rm, name, email, role, password_hash, email_verified, password_updated_at)
+      INSERT INTO users (rf, name, email, role, password_hash, email_verified, password_updated_at)
       VALUES (?, ?, ?, ?, ?, 1, ?)
-    `).run(rm.trim(), nome.trim(), email.trim().toLowerCase(), funcao, passwordHash, new Date().toISOString());
+    `).run(rf.trim(), nome.trim(), email.trim().toLowerCase(), funcao, passwordHash, new Date().toISOString());
     createActivity(request.user.id, `Conta criada para ${nome.trim()} (${funcao})`);
     response.status(201).json({ id: Number(result.lastInsertRowid) });
   } catch (error) {
     if (error.code === "SQLITE_CONSTRAINT_UNIQUE") {
-      return response.status(409).json({ error: "RM ou e-mail já cadastrado." });
+      return response.status(409).json({ error: "Registro funcional ou e-mail já cadastrado." });
     }
     throw error;
   }
@@ -1167,6 +1329,9 @@ app.use("/api", (_request, response) => {
 });
 
 const distPath = path.join(projectRoot, "dist");
+if (production && !fs.existsSync(path.join(distPath, "index.html"))) {
+  throw new Error("Production frontend build not found. Run npm run build before starting the server.");
+}
 if (fs.existsSync(distPath)) {
   app.use(express.static(distPath));
   app.use((request, response, next) => {
@@ -1186,9 +1351,16 @@ app.use((error, _request, response, _next) => {
 
 const server = app.listen(port, host, () => {
   console.info(`Agenda LMT API listening on http://${host}:${port}`);
+  void runDatabaseBackup();
+  void runLoanReminderEmails();
 });
 
+const backupTimer = setInterval(() => void runDatabaseBackup(), backupIntervalMs);
+const reminderTimer = setInterval(() => void runLoanReminderEmails(), reminderIntervalMs);
+
 function closeServer() {
+  clearInterval(backupTimer);
+  clearInterval(reminderTimer);
   server.close(() => {
     database.close();
     process.exit(0);

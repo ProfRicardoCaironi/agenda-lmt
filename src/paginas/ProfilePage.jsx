@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import Badge from '../componentes/comuns/Badge'
+import DeviceIcon from '../componentes/comuns/DeviceIcon'
 import rotuloStatusEmprestimo from '../utilitarios/rotuloStatusEmprestimo'
 
 async function prepararFoto(file) {
@@ -60,7 +61,7 @@ export default function ProfilePage({ loans, funcionario, onSave }) {
   const [nomeEditado, setNomeEditado] = useState(funcionario?.nome || '')
   const [fotoEditada, setFotoEditada] = useState(funcionario?.foto || null)
   const nome = funcionario?.nome || 'Funcionário'
-  const registro = funcionario?.registro || 'Sem registro'
+  const rf = funcionario?.rf || 'Sem registro'
   const funcao = funcionario?.funcao || 'Não informada'
   const email = funcionario?.email || 'Não informado'
   const iniciais = nome.split(' ').map(parte => parte[0]).slice(0, 2).join('').toUpperCase()
@@ -154,7 +155,7 @@ export default function ProfilePage({ loans, funcionario, onSave }) {
                 <input required value={nomeEditado} onChange={event => setNomeEditado(event.target.value)} />
               </label>
               <div><span>E-mail institucional</span><strong>{email}</strong></div>
-              <div><span>Registro de matrícula</span><strong>RM {registro}</strong></div>
+              <div><span>Registro funcional</span><strong>{rf}</strong></div>
               <div><span>Função</span><strong>{funcao}</strong></div>
               <button className="primary-button" type="submit" disabled={salvando}>
                 {salvando ? 'Salvando…' : 'Salvar perfil'}
@@ -164,7 +165,7 @@ export default function ProfilePage({ loans, funcionario, onSave }) {
           ) : (
           <div className="profile-fields">
             <div><span>Nome completo</span><strong>{nome}</strong></div>
-            <div><span>Registro de Matricula</span><strong>RM {registro}</strong></div>
+            <div><span>Registro funcional</span><strong>{rf}</strong></div>
             <div><span>Função</span><strong>{funcao}</strong></div>
             <div><span>E-mail institucional</span><strong>{email}</strong></div>
           </div>
@@ -180,7 +181,7 @@ export default function ProfilePage({ loans, funcionario, onSave }) {
           <div className="profile-loan-list">
             {loans.map(loan => (
               <div className="profile-loan" key={loan.id}>
-                <span className="mini-device">{loan.device.includes('Galaxy') ? '▯' : '▣'}</span>
+                <span className="mini-device"><DeviceIcon name={loan.device} /></span>
                 <div><strong>{loan.device}</strong><small>{loan.qty} unidade(s) · {loan.room}</small></div>
                 <Badge tone={loan.statusTone}>
                   {rotuloStatusEmprestimo(loan.status)}

@@ -1,4 +1,5 @@
 import Badge from "../componentes/comuns/Badge";
+import DeviceIcon from "../componentes/comuns/DeviceIcon";
 import Icon from "../componentes/comuns/Icon";
 import exportarEmprestimos from "../utilitarios/exportarEmprestimos";
 import { useState } from "react";
@@ -11,6 +12,10 @@ export default function HistoryPage({ history, canClearHistory = false, onClearH
   function handleClearHistory() {
     setErroLimpeza("");
     setConfirmacaoAberta(true);
+  }
+
+  function fecharConfirmacao() {
+    if (!apagando) setConfirmacaoAberta(false);
   }
 
   async function confirmarLimpezaHistorico() {
@@ -55,7 +60,7 @@ export default function HistoryPage({ history, canClearHistory = false, onClearH
             disabled={history.length === 0}
             onClick={() => exportarEmprestimos(history, "historico-emprestimos-agenda-lmt.csv")}
           >
-            <Icon>⇩</Icon> Exportar lista
+            <Icon name="download" /> Exportar lista
           </button>
         </div>
       </div>
@@ -82,7 +87,7 @@ export default function HistoryPage({ history, canClearHistory = false, onClearH
               <tr key={item.id}>
                 <td>
                   <div className="device-cell">
-                    <span className="mini-device">▣</span>
+                    <span className="mini-device"><DeviceIcon name={item.device} /></span>
                     <strong>{item.device}</strong>
                   </div>
                 </td>
@@ -99,7 +104,12 @@ export default function HistoryPage({ history, canClearHistory = false, onClearH
         </table>
       </div>
       {canClearHistory && confirmacaoAberta && (
-        <div className="modal-backdrop" onMouseDown={() => setConfirmacaoAberta(false)}>
+        <div
+          className="modal-backdrop"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) fecharConfirmacao();
+          }}
+        >
           <section
             className="modal"
             role="alertdialog"
@@ -111,7 +121,8 @@ export default function HistoryPage({ history, canClearHistory = false, onClearH
               className="modal-close"
               type="button"
               aria-label="Fechar confirmação"
-              onClick={() => setConfirmacaoAberta(false)}
+              disabled={apagando}
+              onClick={fecharConfirmacao}
             >
               ×
             </button>
@@ -126,7 +137,7 @@ export default function HistoryPage({ history, canClearHistory = false, onClearH
                 className="outline-button"
                 type="button"
                 disabled={apagando}
-                onClick={() => setConfirmacaoAberta(false)}
+                onClick={fecharConfirmacao}
               >
                 Cancelar
               </button>

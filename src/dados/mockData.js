@@ -7,10 +7,6 @@ export const aparelhos = [
 
 ]
 
-export const emprestimosAtuais = []
-
-export const historicoEmprestimos = []
-
 const salasLegadas = [
   'lab-01',
   'lab-02',
@@ -64,7 +60,7 @@ export const funcoesComAcessoAdmin = [
 export const dadosPaginas = {
   home: ['Visão geral', 'Tenha uma visão completa dos seus aparelhos e empréstimos.'],
   devices: ['Aparelhos', 'Consulte a disponibilidade do acervo escolar.'],
-  loans: ['Empréstimos', 'Consulte os empréstimos de todos os usuários.'],
+  loans: ['Empréstimos', 'Acompanhe seus empréstimos e os prazos de devolução.'],
   map: ['Mapa da escola', 'Encontre salas e aparelhos em utilização.'],
   history: ['Histórico', 'Consulte suas movimentações anteriores.'],
   profile: ['Meu perfil', 'Seus dados e empréstimos em um só lugar.'],

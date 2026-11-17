@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import Database from "better-sqlite3";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -26,6 +26,51 @@ async function freePort() {
     socket.close((error) => (error ? reject(error) : resolve())),
   );
   return port;
+}
+
+async function createSmtpServer() {
+  const messages = [];
+  const server = net.createServer((socket) => {
+    let input = "";
+    let readingMessage = false;
+    let message = [];
+    socket.write("220 localhost ESMTP\r\n");
+
+    socket.on("data", (chunk) => {
+      input += chunk.toString();
+      let lineEnd = input.indexOf("\r\n");
+      while (lineEnd !== -1) {
+        const line = input.slice(0, lineEnd);
+        input = input.slice(lineEnd + 2);
+        if (readingMessage) {
+          if (line === ".") {
+            messages.push(message.join("\n"));
+            message = [];
+            readingMessage = false;
+            socket.write("250 Message accepted\r\n");
+          } else {
+            message.push(line);
+          }
+        } else if (/^(EHLO|HELO)\s/i.test(line)) {
+          socket.write("250-localhost\r\n250 8BITMIME\r\n");
+        } else if (/^(MAIL FROM|RCPT TO):/i.test(line)) {
+          socket.write("250 OK\r\n");
+        } else if (line.toUpperCase() === "DATA") {
+          readingMessage = true;
+          socket.write("354 End data with <CR><LF>.<CR><LF>\r\n");
+        } else if (line.toUpperCase() === "QUIT") {
+          socket.write("221 Bye\r\n");
+          socket.end();
+        } else {
+          socket.write("250 OK\r\n");
+        }
+        lineEnd = input.indexOf("\r\n");
+      }
+    });
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  return { server, messages, port: server.address().port };
 }
 
 async function api(pathname, { method = "GET", body, cookie } = {}) {
@@ -73,12 +118,14 @@ before(async () => {
     SMTP_PASSWORD: "",
     SMTP_FROM: "",
     EXPOSE_PASSWORD_RESET_CODE: "true",
-    BOOTSTRAP_ADMIN_RM: "1234567",
+    BOOTSTRAP_ADMIN_RF: "1234567",
+    BOOTSTRAP_ADMIN_RM: "",
     BOOTSTRAP_ADMIN_NAME: "Administração de teste",
     BOOTSTRAP_ADMIN_EMAIL: "admin@senaisp.edu.br",
     BOOTSTRAP_ADMIN_PASSWORD: "AdminSenha#2026",
     BOOTSTRAP_ADMIN_ROLE: "Diretoria",
-    DEV_ADMIN_RM: "4201",
+    DEV_ADMIN_RF: "4201",
+    DEV_ADMIN_RM: "",
   };
   testDatabasePath = serverEnvironment.DATABASE_PATH;
   await startServer();
@@ -93,6 +140,18 @@ async function startServer() {
   await waitForServer();
 }
 
+async function waitForBackup() {
+  const backupDirectory = path.join(path.dirname(testDatabasePath), "backups");
+  const deadline = Date.now() + 10_000;
+  while (Date.now() < deadline) {
+    const files = await fs.promises.readdir(backupDirectory).catch(() => []);
+    const backup = files.find((file) => /^sesi-.*\.db$/.test(file));
+    if (backup) return path.join(backupDirectory, backup);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  throw new Error("SQLite backup was not created in time.");
+}
+
 after(async () => {
   if (serverProcess && serverProcess.exitCode === null) {
     serverProcess.kill("SIGTERM");
@@ -105,9 +164,38 @@ test("authenticates, enforces admin permissions and persists lending workflows",
   const health = await api("/api/health");
   assert.equal(health.response.status, 200);
   assert.deepEqual(health.result, { status: "ok" });
+  const missingRoute = await api("/api/not-a-real-endpoint");
+  assert.equal(missingRoute.response.status, 404);
+  assert.equal(missingRoute.result.error, "Rota da API não encontrada.");
+
+  const backupPath = await waitForBackup();
+  const backupDatabase = new Database(backupPath, { readonly: true });
+  assert.equal(
+    backupDatabase.prepare("SELECT EXISTS(SELECT 1 FROM users WHERE rf = '1234567') AS value").get().value,
+    1,
+  );
+  backupDatabase.close();
 
   const unauthenticated = await api("/api/devices");
   assert.equal(unauthenticated.response.status, 401);
+
+  const rfRegistration = await api("/api/auth/register", {
+    method: "POST",
+    body: {
+      nome: "Funcionário com RF",
+      rf: "1212121",
+      email: "rf@senaisp.edu.br",
+      funcao: "Professor(a)",
+      password: "SenhaRegistroRF#2026",
+    },
+  });
+  assert.equal(rfRegistration.response.status, 201);
+  const rfLogin = await api("/api/auth/login", {
+    method: "POST",
+    body: { rf: "1212121", password: "SenhaRegistroRF#2026" },
+  });
+  assert.equal(rfLogin.response.status, 200);
+  assert.equal(rfLogin.result.user.rf, "1212121");
 
   const adminRoleRequest = await api("/api/auth/register", {
     method: "POST",
@@ -135,13 +223,13 @@ test("authenticates, enforces admin permissions and persists lending workflows",
 
   const validRegistration = {
     nome: "Usuário de teste",
-    rm: "1111111",
+    rf: "1111111",
     email: "usuario@senaisp.edu.br",
     funcao: "Professor(a)",
     password: "SenhaUsuario#2026",
   };
   for (const invalidRegistration of [
-    { ...validRegistration, rm: "123456" },
+    { ...validRegistration, rf: "123456" },
     { ...validRegistration, email: "usuario@example.com" },
     { ...validRegistration, password: "senha123" },
   ]) {
@@ -150,6 +238,7 @@ test("authenticates, enforces admin permissions and persists lending workflows",
       body: invalidRegistration,
     });
     assert.equal(invalidResponse.response.status, 400);
+    assert.match(invalidResponse.result.error, /registro funcional/i);
   }
 
   const validPublicRegistration = await api("/api/auth/register", {
@@ -159,9 +248,10 @@ test("authenticates, enforces admin permissions and persists lending workflows",
   assert.equal(validPublicRegistration.response.status, 201);
   const publicUserLogin = await api("/api/auth/login", {
     method: "POST",
-    body: { rm: "1111111", password: validRegistration.password },
+    body: { rf: "1111111", password: validRegistration.password },
   });
   assert.equal(publicUserLogin.response.status, 200);
+  assert.equal(publicUserLogin.result.user.rf, "1111111");
   assert.equal(publicUserLogin.result.user.funcao, "Professor(a)");
   const publicUserCookie = publicUserLogin.response.headers.get("set-cookie").split(";")[0];
 
@@ -172,7 +262,21 @@ test("authenticates, enforces admin permissions and persists lending workflows",
   assert.equal(adminLogin.response.status, 200);
   adminCookie = adminLogin.response.headers.get("set-cookie").split(";")[0];
 
+  const rfAdminUser = await api("/api/admin/users", {
+    method: "POST",
+    cookie: adminCookie,
+    body: {
+      nome: "Conta criada com RF",
+      rf: "4545454",
+      email: "conta-rf@senaisp.edu.br",
+      funcao: "Professor(a)",
+      password: "SenhaContaRF#2026",
+    },
+  });
+  assert.equal(rfAdminUser.response.status, 201);
+
   const pendingUsers = await api("/api/admin/users", { cookie: adminCookie });
+  assert.ok(pendingUsers.result.users.some((user) => user.rf === "4545454"));
   const directorRequest = pendingUsers.result.users.find((user) => user.registro === "7654321");
   assert.equal(directorRequest.requestedRole, "Diretoria");
   const roleApproval = await api(`/api/admin/users/${directorRequest.id}/admin-role`, {
@@ -274,7 +378,7 @@ test("authenticates, enforces admin permissions and persists lending workflows",
   assert.equal(createStaff.response.status, 201);
 
   const testDatabase = new Database(testDatabasePath);
-  testDatabase.prepare("UPDATE users SET password_updated_at = NULL WHERE rm = ?").run("2222222");
+  testDatabase.prepare("UPDATE users SET password_updated_at = NULL WHERE rf = ?").run("2222222");
   testDatabase.close();
   const legacyPasswordLogin = await api("/api/auth/login", {
     method: "POST",
@@ -350,6 +454,26 @@ test("authenticates, enforces admin permissions and persists lending workflows",
   });
   assert.equal(forbiddenProfileField.response.status, 400);
 
+  const maxProfilePhotoBytes = Buffer.alloc(180 * 1024);
+  maxProfilePhotoBytes.set([0xff, 0xd8, 0xff]);
+  const maxProfilePhoto = `data:image/jpeg;base64,${maxProfilePhotoBytes.toString("base64")}`;
+  const maxProfilePhotoUpdate = await api("/api/auth/profile", {
+    method: "PUT",
+    cookie: staffCookie,
+    body: { nome: "Funcionário teste", foto: maxProfilePhoto },
+  });
+  assert.equal(maxProfilePhotoUpdate.response.status, 200);
+
+  const oversizedProfilePhotoBytes = Buffer.alloc(180 * 1024 + 1);
+  oversizedProfilePhotoBytes.set([0xff, 0xd8, 0xff]);
+  const oversizedProfilePhoto = `data:image/jpeg;base64,${oversizedProfilePhotoBytes.toString("base64")}`;
+  const oversizedProfilePhotoUpdate = await api("/api/auth/profile", {
+    method: "PUT",
+    cookie: staffCookie,
+    body: { nome: "Funcionário teste", foto: oversizedProfilePhoto },
+  });
+  assert.equal(oversizedProfilePhotoUpdate.response.status, 400);
+
   const profilePhoto = `data:image/jpeg;base64,${Buffer.from([0xff, 0xd8, 0xff, 0xd9]).toString("base64")}`;
   const profileUpdate = await api("/api/auth/profile", {
     method: "PUT",
@@ -377,7 +501,7 @@ test("authenticates, enforces admin permissions and persists lending workflows",
 
   const passwordChange = await api("/api/auth/change-password", {
     method: "POST",
-    body: { rm: "2222222", currentPassword: "SenhaLegadaAtualizada#2026", newPassword: "OutraSenha#2026" },
+    body: { rf: "2222222", currentPassword: "SenhaLegadaAtualizada#2026", newPassword: "OutraSenha#2026" },
   });
   assert.equal(passwordChange.response.status, 200);
   const invalidatedSession = await api("/api/devices", { cookie: staffCookie });
@@ -396,7 +520,7 @@ test("authenticates, enforces admin permissions and persists lending workflows",
 
   const passwordResetRequest = await api("/api/auth/password-reset/request", {
     method: "POST",
-    body: { rm: "2222222" },
+    body: { rf: "2222222" },
   });
   assert.equal(passwordResetRequest.response.status, 200);
   assert.ok(passwordResetRequest.result.resetCode);
@@ -412,7 +536,7 @@ test("authenticates, enforces admin permissions and persists lending workflows",
   const passwordReset = await api("/api/auth/password-reset/confirm", {
     method: "POST",
     body: {
-      rm: "2222222",
+      rf: "2222222",
       code: passwordResetRequest.result.resetCode,
       newPassword: "SenhaRecuperada#2026",
     },
@@ -531,17 +655,38 @@ test("authenticates, enforces admin permissions and persists lending workflows",
   });
   assert.equal(loanRequest.response.status, 201);
 
-  const sharedLoans = await api("/api/loans", { cookie: publicUserCookie });
+  const privateRoomMap = await api("/api/rooms", { cookie: publicUserCookie });
+  const occupiedPrivateRoom = privateRoomMap.result.rooms.find((room) => room.id === salaAulaId);
+  assert.equal(occupiedPrivateRoom.isOccupied, true);
+  assert.deepEqual(occupiedPrivateRoom.loans, []);
+  assert.deepEqual(occupiedPrivateRoom.devices, ["Em uso"]);
+  const ownerRoomMap = await api("/api/rooms", { cookie: staffCookie });
+  const occupiedOwnerRoom = ownerRoomMap.result.rooms.find((room) => room.id === salaAulaId);
+  assert.equal(occupiedOwnerRoom.isOccupied, true);
+  assert.equal(occupiedOwnerRoom.loans.length, 1);
+
+  const privateLoans = await api("/api/loans", { cookie: publicUserCookie });
   assert.equal(
-    sharedLoans.result.loans.some((loan) => loan.id === loanRequest.result.id),
-    true,
+    privateLoans.result.loans.some((loan) => loan.id === loanRequest.result.id),
+    false,
   );
-  const sharedRecentLoans = await api("/api/loans/recent", { cookie: publicUserCookie });
-  assert.equal(sharedRecentLoans.response.status, 200);
-  assert.ok(sharedRecentLoans.result.loans.some((loan) => loan.id === loanRequest.result.id));
+  const privateRecentLoans = await api("/api/loans/recent", { cookie: publicUserCookie });
+  assert.equal(privateRecentLoans.response.status, 200);
+  assert.equal(
+    privateRecentLoans.result.loans.some((loan) => loan.id === loanRequest.result.id),
+    false,
+  );
+  const privateReminders = await api("/api/notifications", { cookie: publicUserCookie });
+  assert.deepEqual(privateReminders.result.reminders, []);
 
   const requestedLoans = await api("/api/loans", { cookie: staffCookie });
   assert.equal(requestedLoans.result.loans[0].status, "Em uso");
+  assert.match(requestedLoans.result.loans[0].createdAt, /^\d{4}-\d{2}-\d{2}T/);
+  assert.match(requestedLoans.result.loans[0].createdDate, /^\d{4}-\d{2}-\d{2}$/);
+  const dueReminders = await api("/api/notifications", { cookie: staffCookie });
+  assert.equal(dueReminders.result.reminders[0].id, loanRequest.result.id);
+  const adminLoans = await api("/api/loans", { cookie: adminCookie });
+  assert.ok(adminLoans.result.loans.some((loan) => loan.id === loanRequest.result.id));
   assert.equal(
     requestedLoans.result.loans[0].returnTime,
     requestedReturnAt.toLocaleString("pt-BR", {
@@ -561,6 +706,11 @@ test("authenticates, enforces admin permissions and persists lending workflows",
   assert.equal(occupiedRoom.loans[0].device, "Dell - A");
   assert.equal(occupiedRoom.loans[0].qty, 2);
   assert.equal("responsible" in occupiedRoom.loans[0], false);
+  const privateRooms = await api("/api/rooms", { cookie: publicUserCookie });
+  assert.deepEqual(
+    privateRooms.result.rooms.find((room) => room.id === salaAulaId).loans,
+    [],
+  );
 
   const devices = await api("/api/devices", { cookie: staffCookie });
   assert.equal(devices.result.devices.find((device) => device.id === 1).available, 33);
@@ -654,7 +804,7 @@ test("preserves unrecognized legacy device locations across server startup", asy
 
   const testDatabase = new Database(testDatabasePath);
   testDatabase.prepare("UPDATE devices SET location = ? WHERE id = ?").run("Lab. 01", 2);
-  testDatabase.prepare("UPDATE users SET email_verified = 0 WHERE rm = ?").run("2222222");
+  testDatabase.prepare("UPDATE users SET email_verified = 0 WHERE rf = ?").run("2222222");
   testDatabase.exec(`
     CREATE TABLE email_verifications (
       user_id INTEGER PRIMARY KEY,
@@ -669,7 +819,7 @@ test("preserves unrecognized legacy device locations across server startup", asy
   const migratedDatabase = new Database(testDatabasePath, { readonly: true });
   const device = migratedDatabase.prepare("SELECT location FROM devices WHERE id = ?").get(2);
   const verified = migratedDatabase.prepare(
-    "SELECT email_verified FROM users WHERE rm = ?",
+    "SELECT email_verified FROM users WHERE rf = ?",
   ).get("2222222");
   const legacyVerificationTable = migratedDatabase.prepare(`
     SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'email_verifications'
@@ -719,7 +869,7 @@ test("preserves unrecognized legacy device locations across server startup", asy
   assert.equal(classifyLegacyDevice.response.status, 200);
 });
 
-test("developer admin access accepts only the configured 4-digit RM from loopback", async () => {
+test("developer admin access accepts only the configured 4-digit code from loopback", async () => {
   const invalidRm = await api("/api/dev/auth/login", {
     method: "POST",
     body: { rm: "420" },
@@ -728,7 +878,7 @@ test("developer admin access accepts only the configured 4-digit RM from loopbac
 
   const devLogin = await api("/api/dev/auth/login", {
     method: "POST",
-    body: { rm: "4201" },
+    body: { rf: "4201" },
   });
   assert.equal(devLogin.response.status, 200);
   assert.equal(devLogin.result.user.isDeveloper, true);
@@ -768,6 +918,70 @@ test("retains accounts, inventory and loan history after a server restart", asyn
   assert.equal(persistedHistory.result.history[0].device, "Dell - A");
 });
 
+test("sends a single 24-hour reminder email for an active loan", async () => {
+  const smtp = await createSmtpServer();
+  try {
+    serverProcess.kill("SIGTERM");
+    await once(serverProcess, "exit");
+
+    const testDatabase = new Database(testDatabasePath);
+    const owner = testDatabase.prepare("SELECT id FROM users WHERE rf = ?").get("2222222");
+    const dueAt = new Date(Date.now() + 23 * 60 * 60 * 1000).toISOString();
+    const createdAt = new Date().toISOString();
+    const loan = testDatabase.prepare(`
+      INSERT INTO loans (
+        owner_id, device_id, responsible, qty, room_id, department,
+        created_at, return_time, due_at, status
+      ) VALUES (?, 1, 'FUNCIONÁRIO TESTE', 1, 'lab-04', 'Professor(a)', ?, ?, ?, 'Em uso')
+    `).run(
+      owner.id,
+      createdAt,
+      new Date(dueAt).toLocaleTimeString("pt-BR", {
+        timeZone: "America/Sao_Paulo",
+        hour: "2-digit",
+        minute: "2-digit",
+      }),
+      dueAt,
+    );
+    const loanId = Number(loan.lastInsertRowid);
+    testDatabase.prepare("UPDATE devices SET available = available - 1 WHERE id = 1").run();
+    testDatabase.close();
+
+    serverEnvironment.SMTP_HOST = "127.0.0.1";
+    serverEnvironment.SMTP_PORT = String(smtp.port);
+    serverEnvironment.SMTP_FROM = "agenda@senaisp.edu.br";
+    await startServer();
+
+    const deadline = Date.now() + 10_000;
+    while (Date.now() < deadline) {
+      const checkDatabase = new Database(testDatabasePath, { readonly: true });
+      const reminder = checkDatabase.prepare(`
+        SELECT reminder_type FROM loan_reminder_emails WHERE loan_id = ?
+      `).get(loanId);
+      checkDatabase.close();
+      if (reminder) {
+        assert.equal(reminder.reminder_type, "due-soon");
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+
+    const storedReminder = new Database(testDatabasePath, { readonly: true });
+    const sentReminder = storedReminder.prepare(`
+      SELECT reminder_type FROM loan_reminder_emails WHERE loan_id = ?
+    `).get(loanId);
+    storedReminder.close();
+    assert.equal(sentReminder?.reminder_type, "due-soon");
+    assert.equal(smtp.messages.length, 1);
+    assert.match(smtp.messages[0], /Subject: =\?UTF-8\?Q\?Lembrete_de_devolu=C3=A7=C3=A3o/);
+    assert.match(smtp.messages[0], /staff@senaisp\.edu\.br/);
+  } finally {
+    await new Promise((resolve, reject) =>
+      smtp.server.close((error) => (error ? reject(error) : resolve())),
+    );
+  }
+});
+
 test("limits repeated failed logins to a 30-second window", async () => {
   let response;
   let result;
@@ -781,4 +995,270 @@ test("limits repeated failed logins to a 30-second window", async () => {
   }
   assert.equal(response.status, 429);
   assert.match(result.error, /30 segundos/);
+});
+
+test("retains the seven newest SQLite backups in the configured directory", async () => {
+  serverProcess.kill("SIGTERM");
+  await once(serverProcess, "exit");
+
+  const backupDirectory = path.join(temporaryDirectory, "retention-backups");
+  await fs.promises.mkdir(backupDirectory, { recursive: true });
+  await Promise.all(
+    Array.from({ length: 8 }, (_, index) =>
+      fs.promises.writeFile(
+        path.join(backupDirectory, `sesi-2000-01-01T00-00-0${index}.000Z.db`),
+        "old backup",
+      ),
+    ),
+  );
+  serverEnvironment.BACKUP_DIRECTORY = backupDirectory;
+  serverEnvironment.SMTP_HOST = "";
+  serverEnvironment.SMTP_PORT = "";
+  serverEnvironment.SMTP_USER = "";
+  serverEnvironment.SMTP_PASSWORD = "";
+  serverEnvironment.SMTP_FROM = "";
+  await startServer();
+
+  const deadline = Date.now() + 10_000;
+  let backups = [];
+  while (Date.now() < deadline) {
+    backups = (await fs.promises.readdir(backupDirectory))
+      .filter((name) => /^sesi-.*\.db$/.test(name));
+    if (backups.length === 7) break;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+
+  assert.equal(backups.length, 7);
+  const createdBackup = backups.find((name) => !name.startsWith("sesi-2000-"));
+  assert.ok(createdBackup);
+  const backupDatabase = new Database(path.join(backupDirectory, createdBackup), {
+    readonly: true,
+  });
+  assert.equal(backupDatabase.prepare("PRAGMA integrity_check").get().integrity_check, "ok");
+  backupDatabase.close();
+});
+
+test("requires and bootstraps a real administrator for production", async () => {
+  const productionDatabasePath = path.join(temporaryDirectory, "production.sqlite");
+  const fixtureEnvironment = {
+    ...process.env,
+    NODE_ENV: "test",
+    DATABASE_PATH: productionDatabasePath,
+    BOOTSTRAP_ADMIN_RF: "",
+    BOOTSTRAP_ADMIN_RM: "",
+    BOOTSTRAP_ADMIN_NAME: "",
+    BOOTSTRAP_ADMIN_EMAIL: "",
+    BOOTSTRAP_ADMIN_PASSWORD: "",
+    BOOTSTRAP_ADMIN_ROLE: "",
+    DEV_ADMIN_RF: "",
+    DEV_ADMIN_RM: "",
+  };
+  const fixture = spawnSync(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `import { database } from "./server/database.js";
+       database.prepare("INSERT INTO users (rf, name, email, role, password_hash, password_updated_at) VALUES (?, ?, ?, ?, ?, ?)")
+         .run("7654321", "Conta de teste", "staff@senaisp.edu.br", "Professor(a)", "fixture", new Date().toISOString());
+       database.close();`,
+    ],
+    { cwd: path.resolve("."), env: fixtureEnvironment, encoding: "utf8", timeout: 10_000 },
+  );
+  assert.equal(fixture.status, 0, fixture.stderr);
+
+  const port = await freePort();
+  const productionEnvironment = {
+    ...fixtureEnvironment,
+    NODE_ENV: "production",
+    PORT: String(port),
+    SMTP_HOST: "127.0.0.1",
+    SMTP_PORT: "587",
+    SMTP_USER: "",
+    SMTP_PASSWORD: "",
+    SMTP_FROM: "agenda@senaisp.edu.br",
+    SMTP_SECURE: "false",
+    EXPOSE_PASSWORD_RESET_CODE: "",
+    BACKUP_DIRECTORY: path.join(temporaryDirectory, "production-backups"),
+  };
+  const missingAdministrator = spawnSync(
+    process.execPath,
+    ["server/index.js"],
+    { cwd: path.resolve("."), env: productionEnvironment, encoding: "utf8", timeout: 10_000 },
+  );
+  assert.notEqual(missingAdministrator.status, 0);
+  assert.match(missingAdministrator.stderr, /No active administrator exists/);
+
+  const serverPort = await freePort();
+  const serverEnvironment = {
+    ...productionEnvironment,
+    PORT: String(serverPort),
+    BOOTSTRAP_ADMIN_RF: "1234567",
+    BOOTSTRAP_ADMIN_NAME: "Administração de produção",
+    BOOTSTRAP_ADMIN_EMAIL: "production-admin@senaisp.edu.br",
+    BOOTSTRAP_ADMIN_PASSWORD: "ProductionAdmin#2026",
+    BOOTSTRAP_ADMIN_ROLE: "Secretaria",
+  };
+  const productionServer = spawn(process.execPath, ["server/index.js"], {
+    cwd: path.resolve("."),
+    stdio: "ignore",
+    env: serverEnvironment,
+  });
+
+  try {
+    const url = `http://127.0.0.1:${serverPort}/api/setup/status`;
+    const deadline = Date.now() + 10_000;
+    let setup;
+    while (Date.now() < deadline) {
+      if (productionServer.exitCode !== null) {
+        throw new Error("Production server exited before becoming ready.");
+      }
+      try {
+        const response = await fetch(url);
+        if (response.ok) {
+          setup = await response.json();
+          break;
+        }
+      } catch {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+    }
+
+    assert.equal(setup?.hasAdmin, true);
+    const database = new Database(productionDatabasePath, { readonly: true });
+    const administrator = database.prepare(
+      "SELECT role FROM users WHERE rf = ? AND active = 1 AND is_dev = 0",
+    ).get("1234567");
+    database.close();
+    assert.equal(administrator.role, "Secretaria");
+  } finally {
+    if (productionServer.exitCode === null) {
+      productionServer.kill("SIGTERM");
+      await once(productionServer, "exit");
+    }
+  }
+});
+
+test("migrates legacy RM databases and accepts legacy environment variable names", () => {
+  const legacyDatabasePath = path.join(temporaryDirectory, "legacy-rm.sqlite");
+  const legacyEnvironment = {
+    ...process.env,
+    NODE_ENV: "test",
+    DATABASE_PATH: legacyDatabasePath,
+    BOOTSTRAP_ADMIN_RF: "",
+    BOOTSTRAP_ADMIN_RM: "1234567",
+    BOOTSTRAP_ADMIN_NAME: "Administração legada",
+    BOOTSTRAP_ADMIN_EMAIL: "legacy-admin@senaisp.edu.br",
+    BOOTSTRAP_ADMIN_PASSWORD: "SenhaAdminLegada#2026",
+    BOOTSTRAP_ADMIN_ROLE: "Secretaria",
+    DEV_ADMIN_RF: "",
+    DEV_ADMIN_RM: "4201",
+  };
+  const migration = spawnSync(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `import Database from "better-sqlite3";
+       const legacy = new Database(process.env.DATABASE_PATH);
+       legacy.exec(\`
+         CREATE TABLE users (
+           id INTEGER PRIMARY KEY AUTOINCREMENT,
+           rm TEXT NOT NULL UNIQUE COLLATE NOCASE,
+           name TEXT NOT NULL,
+           email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+           role TEXT NOT NULL,
+           password_hash TEXT NOT NULL,
+           active INTEGER NOT NULL DEFAULT 1,
+           is_dev INTEGER NOT NULL DEFAULT 0,
+           requested_admin_role TEXT,
+           email_verified INTEGER NOT NULL DEFAULT 1,
+           password_updated_at TEXT,
+           created_at TEXT NOT NULL DEFAULT (datetime('now'))
+         )
+       \`);
+       legacy.prepare("INSERT INTO users (rm, name, email, role, password_hash, password_updated_at) VALUES (?, ?, ?, ?, ?, ?)")
+         .run("1111111", "Conta antiga", "old@senaisp.edu.br", "Professor(a)", "fixture", new Date().toISOString());
+       legacy.close();
+       const { database } = await import("./server/database.js");
+       const columns = database.prepare("PRAGMA table_info(users)").all().map(({ name }) => name);
+       const users = database.prepare("SELECT rf, role, is_dev FROM users ORDER BY rf").all();
+       console.log(JSON.stringify({ columns, users }));
+       database.close();`,
+    ],
+    { cwd: path.resolve("."), env: legacyEnvironment, encoding: "utf8", timeout: 10_000 },
+  );
+  assert.equal(migration.status, 0, migration.stderr);
+  const result = JSON.parse(migration.stdout.trim().split(/\r?\n/).at(-1));
+  assert.ok(result.columns.includes("rf"));
+  assert.ok(!result.columns.includes("rm"));
+  assert.ok(result.users.some((user) => user.rf === "1111111" && user.role === "Professor(a)"));
+  assert.ok(result.users.some((user) => user.rf === "1234567" && user.role === "Secretaria"));
+  assert.ok(result.users.some((user) => user.rf === "4201" && user.is_dev === 1));
+});
+
+test("rebuilds partially migrated users tables without losing session references", () => {
+  const partialDatabasePath = path.join(temporaryDirectory, "partial-rf.sqlite");
+  const partialEnvironment = {
+    ...process.env,
+    NODE_ENV: "test",
+    DATABASE_PATH: partialDatabasePath,
+    BOOTSTRAP_ADMIN_RF: "",
+    BOOTSTRAP_ADMIN_RM: "",
+    BOOTSTRAP_ADMIN_NAME: "",
+    BOOTSTRAP_ADMIN_EMAIL: "",
+    BOOTSTRAP_ADMIN_PASSWORD: "",
+    BOOTSTRAP_ADMIN_ROLE: "",
+    DEV_ADMIN_RF: "",
+    DEV_ADMIN_RM: "",
+  };
+  const migration = spawnSync(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `import Database from "better-sqlite3";
+       const partial = new Database(process.env.DATABASE_PATH);
+       partial.exec(\`
+         CREATE TABLE users (
+           id INTEGER PRIMARY KEY AUTOINCREMENT,
+           rf TEXT,
+           rm TEXT NOT NULL UNIQUE COLLATE NOCASE,
+           name TEXT NOT NULL,
+           email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+           role TEXT NOT NULL,
+           password_hash TEXT NOT NULL,
+           active INTEGER NOT NULL DEFAULT 1,
+           is_dev INTEGER NOT NULL DEFAULT 0,
+           requested_admin_role TEXT,
+           email_verified INTEGER NOT NULL DEFAULT 1,
+           password_updated_at TEXT,
+           created_at TEXT NOT NULL DEFAULT (datetime('now'))
+         );
+         CREATE TABLE sessions (
+           token_hash TEXT PRIMARY KEY,
+           user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+           expires_at TEXT NOT NULL
+         );
+         INSERT INTO users (id, rf, rm, name, email, role, password_hash, password_updated_at)
+           VALUES (1, '', '7654321', 'Conta parcial', 'partial@senaisp.edu.br', 'Professor(a)', 'fixture', '2026-01-01T00:00:00.000Z');
+         INSERT INTO sessions VALUES ('session-hash', 1, '2099-01-01T00:00:00.000Z');
+       \`);
+       partial.close();
+       const { database } = await import("./server/database.js");
+       const columns = database.prepare("PRAGMA table_info(users)").all().map(({ name }) => name);
+       const user = database.prepare("SELECT rf FROM users WHERE id = 1").get();
+       const sessionCount = database.prepare("SELECT COUNT(*) AS count FROM sessions WHERE user_id = 1").get().count;
+       const violations = database.pragma("foreign_key_check");
+       console.log(JSON.stringify({ columns, user, sessionCount, violations }));`,
+    ],
+    { cwd: path.resolve("."), env: partialEnvironment, encoding: "utf8", timeout: 10_000 },
+  );
+  assert.equal(migration.status, 0, migration.stderr);
+  const result = JSON.parse(migration.stdout.trim().split(/\r?\n/).at(-1));
+  assert.ok(result.columns.includes("rf"));
+  assert.ok(!result.columns.includes("rm"));
+  assert.equal(result.user.rf, "7654321");
+  assert.equal(result.sessionCount, 1);
+  assert.deepEqual(result.violations, []);
 });

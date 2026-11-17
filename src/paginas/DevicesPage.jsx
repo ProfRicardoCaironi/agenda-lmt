@@ -40,7 +40,7 @@ export default function DevicesPage({ devices, onRequest }) {
       </div>
       <div className="catalog-toolbar">
         <label className="search">
-          <Icon>⌕</Icon>
+          <Icon name="search" />
           <input
             value={query}
             onChange={(event) => setQuery(event.target.value)}
@@ -73,7 +73,7 @@ export default function DevicesPage({ devices, onRequest }) {
       </div>
       {filteredDevices.length === 0 && (
         <div className="empty-state">
-          <span className="empty-state-icon" aria-hidden="true">⌕</span>
+          <span className="empty-state-icon"><Icon name="search" /></span>
           <strong>Nenhum aparelho encontrado</strong>
           <p>
             {normalizedQuery

@@ -1,6 +1,12 @@
 import LoanTable from "../componentes/emprestimos/LoanTable";
 
-export default function LoansPage({ loans, onReturn, canReturn }) {
+export default function LoansPage({
+  loans,
+  onReturn,
+  canReturn,
+  onReceipt,
+  canSeeAllLoans = false,
+}) {
   const activeLoans = loans.filter((loan) => ["Em uso", "Atrasado"].includes(loan.status));
   const solicitacoesPendentes = loans.filter((loan) => loan.status === "Pendente").length;
 
@@ -8,10 +14,14 @@ export default function LoansPage({ loans, onReturn, canReturn }) {
     <div className="page-content">
       <div className="page-intro">
         <div>
-          <span className="eyebrow">PASSO 3 · ACOMPANHE SEUS APARELHOS</span>
-          <h2>Empréstimos</h2>
+          <span className="eyebrow">
+            {canSeeAllLoans ? "VISÃO GERAL · EQUIPE" : "PASSO 3 · ACOMPANHE SEUS APARELHOS"}
+          </span>
+          <h2>{canSeeAllLoans ? "Todos os empréstimos" : "Empréstimos"}</h2>
           <p>
-            Consulte os empréstimos de todos os usuários e acompanhe os prazos de devolução.
+            {canSeeAllLoans
+              ? "Consulte os empréstimos da equipe e acompanhe os prazos de devolução."
+              : "Consulte seus empréstimos e acompanhe os prazos de devolução."}
           </p>
         </div>
         <div className="catalog-count">
@@ -21,7 +31,12 @@ export default function LoansPage({ loans, onReturn, canReturn }) {
           </span>
         </div>
       </div>
-      <LoanTable rows={loans} onReturn={onReturn} canReturn={canReturn} />
+      <LoanTable
+        rows={loans}
+        onReturn={onReturn}
+        canReturn={canReturn}
+        onReceipt={onReceipt}
+      />
       <div className="info-strip">
         <span>i</span>
         <p>

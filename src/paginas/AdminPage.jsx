@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import Badge from "../componentes/comuns/Badge";
+import DeviceIcon from "../componentes/comuns/DeviceIcon";
 import Icon from "../componentes/comuns/Icon";
 import StatCard from "../componentes/comuns/StatCard";
 import exportarEmprestimos from "../utilitarios/exportarEmprestimos";
@@ -37,13 +38,15 @@ function statusEmprestimo(loan, agora) {
 
 export default function AdminPage({
   loans,
+  reminders = [],
   devices,
   rooms,
-  history,
+  history = [],
   activities,
   users,
   funcionario,
   onReturn,
+  onReceipt,
   onApproveLoan,
   onRejectLoan,
   onSaveDevice,
@@ -56,13 +59,18 @@ export default function AdminPage({
 }) {
   const [query, setQuery] = useState("");
   const [filtroAtivo, setFiltroAtivo] = useState("Todos");
+  const [dataInicial, setDataInicial] = useState("");
+  const [dataFinal, setDataFinal] = useState("");
+  const [aparelhoRelatorio, setAparelhoRelatorio] = useState("");
+  const [salaRelatorio, setSalaRelatorio] = useState("");
+  const [responsavelRelatorio, setResponsavelRelatorio] = useState("");
   const [abaGestao, setAbaGestao] = useState("acervo");
   const [aparelhoEmEdicao, setAparelhoEmEdicao] = useState(null);
   const [erroAparelho, setErroAparelho] = useState("");
   const [erroAdministracao, setErroAdministracao] = useState("");
   const [contaForm, setContaForm] = useState({
     nome: "",
-    rm: "",
+    rf: "",
     email: "",
     funcao: "Secretaria",
     password: "",
@@ -87,18 +95,44 @@ export default function AdminPage({
     return () => clearInterval(timer);
   }, []);
 
+  const registrosRelatorio = useMemo(
+    () => [...loans, ...history].sort((left, right) =>
+      String(right.createdAt || "").localeCompare(String(left.createdAt || "")),
+    ),
+    [history, loans],
+  );
+  const opcoesRelatorio = useMemo(() => ({
+    aparelhos: [...new Set(registrosRelatorio.map((loan) => loan.device).filter(Boolean))]
+      .sort((left, right) => left.localeCompare(right, "pt-BR")),
+    salas: [...new Set(registrosRelatorio.map((loan) => loan.room).filter(Boolean))]
+      .sort((left, right) => left.localeCompare(right, "pt-BR")),
+    responsaveis: [...new Set(registrosRelatorio.map((loan) => loan.responsible).filter(Boolean))]
+      .sort((left, right) => left.localeCompare(right, "pt-BR")),
+  }), [registrosRelatorio]);
+
   const emprestimosFiltrados = useMemo(() => {
     const termo = query.trim().toLocaleLowerCase("pt-BR");
 
-    return loans.filter((loan) => {
+    return registrosRelatorio.filter((loan) => {
       const status = statusEmprestimo(loan, agora);
       const correspondeAoFiltro =
         filtroAtivo === "Todos" || status === filtroAtivo;
+      const dataRegistro = loan.createdDate || loan.createdAt?.slice(0, 10) || "";
+      const correspondeAoPeriodo =
+        (!dataInicial || dataRegistro >= dataInicial) &&
+        (!dataFinal || dataRegistro <= dataFinal);
+      const correspondeAoAparelho =
+        !aparelhoRelatorio || loan.device === aparelhoRelatorio;
+      const correspondeASala =
+        !salaRelatorio || loan.room === salaRelatorio;
+      const correspondeAoResponsavel =
+        !responsavelRelatorio || loan.responsible === responsavelRelatorio;
       const textoEmprestimo = [
         loan.device,
         loan.responsible,
         loan.room,
         loan.department,
+        loan.ownerRf,
         status,
         rotuloStatusEmprestimo(status),
       ]
@@ -106,9 +140,24 @@ export default function AdminPage({
         .join(" ")
         .toLocaleLowerCase("pt-BR");
 
-      return correspondeAoFiltro && textoEmprestimo.includes(termo);
+      return correspondeAoFiltro &&
+        correspondeAoPeriodo &&
+        correspondeAoAparelho &&
+        correspondeASala &&
+        correspondeAoResponsavel &&
+        textoEmprestimo.includes(termo);
     });
-  }, [agora, filtroAtivo, loans, query]);
+  }, [
+    agora,
+    aparelhoRelatorio,
+    dataFinal,
+    dataInicial,
+    filtroAtivo,
+    registrosRelatorio,
+    query,
+    responsavelRelatorio,
+    salaRelatorio,
+  ]);
 
   const unidadesEmprestadas = loans.reduce(
     (total, loan) =>
@@ -199,7 +248,7 @@ export default function AdminPage({
       await onCreateUser(contaForm);
       setContaForm({
         nome: "",
-        rm: "",
+        rf: "",
         email: "",
         funcao: "Secretaria",
         password: "",
@@ -234,7 +283,7 @@ export default function AdminPage({
             status: rotuloStatusEmprestimo(statusEmprestimo(loan, agora)),
           })))}
         >
-          <Icon>⇩</Icon> Exportar empréstimos
+          <Icon name="download" /> Exportar relatório
         </button>
       </section>
 
@@ -243,33 +292,33 @@ export default function AdminPage({
           label="Empréstimos ativos"
           value={emprestimosAtivos}
           detail={`${emprestimosAtivos} empréstimo(s) ativo(s)`}
-          icon="↔"
+          icon="transfer"
           tone="blue"
         />
         <StatCard
           label="Unidades emprestadas"
           value={unidadesEmprestadas}
           detail="equipamentos em uso"
-          icon="▣"
+          icon="notebook"
           tone="orange"
         />
         <StatCard
           label="Em atraso"
           value={atrasados}
           detail="precisam de acompanhamento"
-          icon="!"
+          icon="alert"
           tone="red"
         />
         <StatCard
           label="Disponíveis"
           value={unidadesDisponiveis}
           detail={`de ${unidadesNoAcervo} unidades no acervo`}
-          icon="✓"
+          icon="check"
           tone="green"
         />
       </section>
 
-      {(solicitacoesPendentes > 0 || atrasados > 0) && (
+      {(solicitacoesPendentes > 0 || atrasados > 0 || reminders.length > 0) && (
         <section className="admin-alerts" aria-label="Ações que precisam de atenção">
           <div className="section-heading">
             <div>
@@ -321,6 +370,17 @@ export default function AdminPage({
                   )}
                 </article>
               ))}
+            {reminders
+              .filter((loan) => loan.status !== "Atrasado")
+              .map((loan) => (
+                <article className="admin-alert-item" key={`reminder-${loan.id}`}>
+                  <span className="admin-alert-marker">24h</span>
+                  <div className="admin-alert-copy">
+                    <strong>{loan.device} · {loan.responsible || "Responsável não informado"}</strong>
+                    <span>Devolução nas próximas 24 horas · {loan.room} · {loan.returnTime}</span>
+                  </div>
+                </article>
+              ))}
           </div>
         </section>
       )}
@@ -330,11 +390,11 @@ export default function AdminPage({
           <div>
             <h2>Todos os empréstimos</h2>
             <p>
-              {emprestimosFiltrados.length} de {loans.length} registros
+              {emprestimosFiltrados.length} de {registrosRelatorio.length} registros
             </p>
           </div>
           <label className="search admin-search">
-            <Icon>⌕</Icon>
+            <Icon name="search" />
             <input
               type="search"
               value={query}
@@ -342,6 +402,63 @@ export default function AdminPage({
               placeholder="Buscar aparelho, responsável..."
               aria-label="Buscar empréstimos"
             />
+          </label>
+        </div>
+
+        <div className="admin-report-filters" aria-label="Filtros do relatório">
+          <label>
+            Data inicial
+            <input
+              type="date"
+              value={dataInicial}
+              max={dataFinal || undefined}
+              onChange={(event) => setDataInicial(event.target.value)}
+            />
+          </label>
+          <label>
+            Data final
+            <input
+              type="date"
+              value={dataFinal}
+              min={dataInicial || undefined}
+              onChange={(event) => setDataFinal(event.target.value)}
+            />
+          </label>
+          <label>
+            Aparelho
+            <select
+              value={aparelhoRelatorio}
+              onChange={(event) => setAparelhoRelatorio(event.target.value)}
+            >
+              <option value="">Todos os aparelhos</option>
+              {opcoesRelatorio.aparelhos.map((aparelho) => (
+                <option key={aparelho} value={aparelho}>{aparelho}</option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Sala
+            <select
+              value={salaRelatorio}
+              onChange={(event) => setSalaRelatorio(event.target.value)}
+            >
+              <option value="">Todas as salas</option>
+              {opcoesRelatorio.salas.map((sala) => (
+                <option key={sala} value={sala}>{sala}</option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Responsável
+            <select
+              value={responsavelRelatorio}
+              onChange={(event) => setResponsavelRelatorio(event.target.value)}
+            >
+              <option value="">Todos os responsáveis</option>
+              {opcoesRelatorio.responsaveis.map((responsavel) => (
+                <option key={responsavel} value={responsavel}>{responsavel}</option>
+              ))}
+            </select>
           </label>
         </div>
 
@@ -389,10 +506,7 @@ export default function AdminPage({
                     <td>
                       <div className="device-cell">
                         <span className="mini-device">
-                          {loan.device?.includes("Galaxy") ||
-                          loan.device?.includes("Motorola")
-                            ? "▯"
-                            : "▣"}
+                          <DeviceIcon name={loan.device} />
                         </span>
                         <strong>{loan.device}</strong>
                       </div>
@@ -420,25 +534,35 @@ export default function AdminPage({
                       </Badge>
                     </td>
                     <td>
-                      {statusEmprestimo(loan, agora) === "Pendente" ? (
-                        <div className="admin-row-actions">
+                      <div className="admin-row-actions">
+                        {statusEmprestimo(loan, agora) === "Pendente" ? (
+                          <>
                           <button type="button" className="return-button" onClick={() => executarAcao(() => onApproveLoan(loan.id))}>Aprovar</button>
                           <button type="button" className="return-button admin-delete-button" onClick={() => {
                             if (window.confirm(`Recusar a solicitação de ${loan.device}?`)) {
                               executarAcao(() => onRejectLoan(loan.id));
                             }
                           }}>Recusar</button>
-                        </div>
-                      ) : ["Em uso", "Atrasado"].includes(statusEmprestimo(loan, agora)) ? (
+                          </>
+                        ) : ["Em uso", "Atrasado"].includes(statusEmprestimo(loan, agora)) ? (
+                          <button
+                            type="button"
+                            className="return-button"
+                            onClick={() => onReturn(loan)}
+                            aria-label={`Registrar devolução de ${loan.device}`}
+                          >
+                            Devolução
+                          </button>
+                        ) : null}
                         <button
                           type="button"
                           className="return-button"
-                          onClick={() => onReturn(loan)}
-                          aria-label={`Registrar devolução de ${loan.device}`}
+                          onClick={() => onReceipt(loan)}
+                          aria-label={`Emitir comprovante do empréstimo de ${loan.device}`}
                         >
-                          Devolução
+                          Comprovante
                         </button>
-                      ) : null}
+                      </div>
                     </td>
                   </tr>
                 ))
@@ -777,7 +901,7 @@ export default function AdminPage({
             />
           </label>
           <label>
-            RM
+            Registro funcional
             <input
               required
               type="text"
@@ -785,10 +909,10 @@ export default function AdminPage({
               pattern="[0-9]{7}"
               minLength="7"
               maxLength="7"
-              title="O RM deve conter exatamente 7 dígitos."
-              value={contaForm.rm}
+              title="O registro funcional deve conter exatamente 7 dígitos."
+              value={contaForm.rf}
               onChange={(event) =>
-                setContaForm({ ...contaForm, rm: event.target.value })
+                setContaForm({ ...contaForm, rf: event.target.value })
               }
             />
           </label>
@@ -845,13 +969,13 @@ export default function AdminPage({
         <div className="table-wrap admin-table-wrap">
           <table className="admin-table">
             <thead>
-              <tr><th>Funcionário</th><th>RM</th><th>Função</th><th>Estado</th><th>Ação</th></tr>
+              <tr><th>Funcionário</th><th>Registro funcional</th><th>Função</th><th>Estado</th><th>Ação</th></tr>
             </thead>
             <tbody>
               {users.map((user) => (
                 <tr key={user.id}>
                   <td>{user.nome}</td>
-                  <td>{user.registro}</td>
+                  <td>{user.rf}</td>
                   <td>
                     {user.requestedRole
                       ? `${user.requestedRole} (solicitação pendente)`

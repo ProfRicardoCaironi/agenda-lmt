@@ -16,7 +16,7 @@ database.pragma("busy_timeout = 5000");
 database.exec(`
   CREATE TABLE IF NOT EXISTS users (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    rm TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    rf TEXT NOT NULL UNIQUE COLLATE NOCASE,
     name TEXT NOT NULL,
     email TEXT NOT NULL UNIQUE COLLATE NOCASE,
     role TEXT NOT NULL,
@@ -90,10 +90,24 @@ database.exec(`
     applied_at TEXT NOT NULL
   );
 
+  CREATE TABLE IF NOT EXISTS loan_reminder_emails (
+    loan_id INTEGER NOT NULL REFERENCES loans(id) ON DELETE CASCADE,
+    reminder_type TEXT NOT NULL CHECK (reminder_type IN ('due-soon', 'overdue')),
+    sent_at TEXT NOT NULL,
+    PRIMARY KEY (loan_id, reminder_type)
+  );
+
   CREATE INDEX IF NOT EXISTS loans_owner_status ON loans(owner_id, status);
   CREATE INDEX IF NOT EXISTS loans_device_status ON loans(device_id, status);
   CREATE INDEX IF NOT EXISTS activity_log_created ON activity_log(created_at);
 `);
+
+const userColumns = database.prepare("PRAGMA table_info(users)").all();
+const hasRfColumn = userColumns.some((column) => column.name === "rf");
+const hasLegacyRmColumn = userColumns.some((column) => column.name === "rm");
+if (!hasRfColumn && hasLegacyRmColumn) {
+  database.exec("ALTER TABLE users RENAME COLUMN rm TO rf");
+}
 
 const loanColumns = database.prepare("PRAGMA table_info(loans)").all();
 if (!loanColumns.some((column) => column.name === "due_at")) {
@@ -127,7 +141,6 @@ if (roomSchema.includes("'A', 'B'") && !roomSchema.includes("'C'")) {
   }
 }
 
-const userColumns = database.prepare("PRAGMA table_info(users)").all();
 if (!userColumns.some((column) => column.name === "is_dev")) {
   database.exec("ALTER TABLE users ADD COLUMN is_dev INTEGER NOT NULL DEFAULT 0");
 }
@@ -144,6 +157,56 @@ database.prepare("UPDATE users SET email_verified = 1 WHERE email_verified <> 1"
 database.exec("DROP TABLE IF EXISTS email_verifications");
 if (!userColumns.some((column) => column.name === "password_updated_at")) {
   database.exec("ALTER TABLE users ADD COLUMN password_updated_at TEXT");
+}
+const currentUserColumns = database.prepare("PRAGMA table_info(users)").all();
+if (
+  currentUserColumns.some((column) => column.name === "rf") &&
+  currentUserColumns.some((column) => column.name === "rm")
+) {
+  const conflictingIdentifiers = database.prepare(`
+    SELECT COUNT(*) AS count FROM users
+    WHERE rf IS NOT NULL AND rf <> '' AND rf <> rm
+  `).get().count;
+  if (conflictingIdentifiers > 0) {
+    throw new Error("Cannot migrate users: some records have conflicting RF and legacy RM values.");
+  }
+
+  database.pragma("foreign_keys = OFF");
+  try {
+    database.transaction(() => {
+      database.exec(`
+        CREATE TABLE users_rf_migration (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          rf TEXT NOT NULL UNIQUE COLLATE NOCASE,
+          name TEXT NOT NULL,
+          email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+          role TEXT NOT NULL,
+          password_hash TEXT NOT NULL,
+          active INTEGER NOT NULL DEFAULT 1,
+          is_dev INTEGER NOT NULL DEFAULT 0,
+          requested_admin_role TEXT,
+          email_verified INTEGER NOT NULL DEFAULT 1,
+          password_updated_at TEXT,
+          created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        INSERT INTO users_rf_migration (
+          id, rf, name, email, role, password_hash, active, is_dev,
+          requested_admin_role, email_verified, password_updated_at, created_at
+        )
+        SELECT
+          id, COALESCE(NULLIF(rf, ''), rm), name, email, role, password_hash,
+          active, is_dev, requested_admin_role, email_verified, password_updated_at, created_at
+        FROM users;
+        DROP TABLE users;
+        ALTER TABLE users_rf_migration RENAME TO users;
+      `);
+    })();
+  } finally {
+    database.pragma("foreign_keys = ON");
+  }
+  if (database.pragma("foreign_key_check").length > 0) {
+    throw new Error("User identifier migration left invalid database references.");
+  }
 }
 database.prepare(`
   DELETE FROM sessions
@@ -292,7 +355,20 @@ const adminRoles = new Set([
   "Orientador de Educação Digital",
 ]);
 const emailPattern = /^[^\s@]+@senaisp\.edu\.br$/i;
-const rmPattern = /^\d{7}$/;
+const rfPattern = /^\d{7}$/;
+function configuredIdentifier(primaryName, legacyName) {
+  const primaryValue = process.env[primaryName]?.trim();
+  const legacyValue = process.env[legacyName]?.trim();
+  if (primaryValue && legacyValue && primaryValue !== legacyValue) {
+    throw new Error(`${primaryName} and legacy ${legacyName} must contain the same value when both are configured.`);
+  }
+  return primaryValue || legacyValue || "";
+}
+
+const developerRf = configuredIdentifier("DEV_ADMIN_RF", "DEV_ADMIN_RM");
+const developerAccessEnabled =
+  process.env.NODE_ENV !== "production" && /^\d{4}$/.test(developerRf);
+
 function isValidPassword(password) {
   return typeof password === "string" &&
     password.length >= 12 &&
@@ -311,65 +387,21 @@ database.prepare(`
   WHERE role IN ('Orientador de Estudos Digitais', 'Orientador de Educação Digital')
 `).run();
 
-const usersCount = database.prepare("SELECT COUNT(*) AS count FROM users WHERE is_dev = 0").get().count;
-if (usersCount === 0) {
-  const { BOOTSTRAP_ADMIN_RM, BOOTSTRAP_ADMIN_NAME, BOOTSTRAP_ADMIN_EMAIL, BOOTSTRAP_ADMIN_PASSWORD, BOOTSTRAP_ADMIN_ROLE } = process.env;
-  const hasBootstrapConfiguration = [
-    BOOTSTRAP_ADMIN_RM,
-    BOOTSTRAP_ADMIN_NAME,
-    BOOTSTRAP_ADMIN_EMAIL,
-    BOOTSTRAP_ADMIN_PASSWORD,
-  ].every((value) => value?.trim());
-
-  if (hasBootstrapConfiguration) {
-    if (!rmPattern.test(BOOTSTRAP_ADMIN_RM.trim())) {
-      throw new Error("BOOTSTRAP_ADMIN_RM must contain exactly 7 digits.");
-    }
-    if (!emailPattern.test(BOOTSTRAP_ADMIN_EMAIL.trim())) {
-      throw new Error("BOOTSTRAP_ADMIN_EMAIL must use the @senaisp.edu.br domain.");
-    }
-    if (!isValidPassword(BOOTSTRAP_ADMIN_PASSWORD)) {
-      throw new Error("BOOTSTRAP_ADMIN_PASSWORD must contain at least 12 characters and no more than 72 UTF-8 bytes.");
-    }
-    const role = adminRoles.has(BOOTSTRAP_ADMIN_ROLE)
-      ? BOOTSTRAP_ADMIN_ROLE
-      : "Diretoria";
-    const passwordHash = bcrypt.hashSync(BOOTSTRAP_ADMIN_PASSWORD, 12);
-    database.prepare(`
-      INSERT INTO users (rm, name, email, role, password_hash, password_updated_at)
-      VALUES (?, ?, ?, ?, ?, ?)
-    `).run(
-      BOOTSTRAP_ADMIN_RM.trim(),
-      BOOTSTRAP_ADMIN_NAME.trim(),
-      BOOTSTRAP_ADMIN_EMAIL.trim().toLowerCase(),
-      role,
-      passwordHash,
-      new Date().toISOString(),
-    );
-    console.info(`Initial ${role} account created from environment configuration.`);
-  } else {
-    console.warn(
-      "No administrator exists. Set BOOTSTRAP_ADMIN_RM, BOOTSTRAP_ADMIN_NAME, BOOTSTRAP_ADMIN_EMAIL and BOOTSTRAP_ADMIN_PASSWORD before starting the application.",
-    );
-  }
-}
-
-const developerRm = process.env.DEV_ADMIN_RM?.trim();
-if (developerRm) {
+if (developerRf) {
   if (process.env.NODE_ENV === "production") {
     throw new Error("Developer admin access must not be configured in production.");
   }
-  if (!/^\d{4}$/.test(developerRm)) {
-    throw new Error("DEV_ADMIN_RM must contain exactly 4 digits.");
+  if (!/^\d{4}$/.test(developerRf)) {
+    throw new Error("DEV_ADMIN_RF must contain exactly 4 digits.");
   }
 
-  const name = `Desenvolvedor ${developerRm}`;
-  const email = `dev-${developerRm}@senaisp.edu.br`;
+  const name = `Desenvolvedor ${developerRf}`;
+  const email = `dev-${developerRf}@senaisp.edu.br`;
   const existingDeveloper = database.prepare(
-    "SELECT id, is_dev FROM users WHERE rm = ? COLLATE NOCASE",
-  ).get(developerRm);
+    "SELECT id, is_dev FROM users WHERE rf = ? COLLATE NOCASE",
+  ).get(developerRf);
   if (existingDeveloper && !existingDeveloper.is_dev) {
-    throw new Error("DEV_ADMIN_RM is already assigned to a non-developer account.");
+    throw new Error("DEV_ADMIN_RF is already assigned to a non-developer account.");
   }
 
   const passwordHash = bcrypt.hashSync(randomBytes(32).toString("hex"), 12);
@@ -381,10 +413,75 @@ if (developerRm) {
     `).run(name, email, passwordHash, new Date().toISOString(), existingDeveloper.id);
   } else {
     database.prepare(`
-      INSERT INTO users (rm, name, email, role, password_hash, is_dev, password_updated_at)
+      INSERT INTO users (rf, name, email, role, password_hash, is_dev, password_updated_at)
       VALUES (?, ?, ?, 'Diretoria', ?, 1, ?)
-    `).run(developerRm, name, email, passwordHash, new Date().toISOString());
+    `).run(developerRf, name, email, passwordHash, new Date().toISOString());
   }
 }
 
-export { adminRoles, database, publicRoles };
+const activeAdministratorCount = database.prepare(`
+  SELECT COUNT(*) AS count
+  FROM users
+  WHERE is_dev = 0 AND active = 1 AND role IN (?, ?, ?)
+`).get(...adminRoles).count;
+
+if (activeAdministratorCount === 0) {
+  const configuredBootstrapRf = configuredIdentifier("BOOTSTRAP_ADMIN_RF", "BOOTSTRAP_ADMIN_RM");
+  const {
+    BOOTSTRAP_ADMIN_NAME,
+    BOOTSTRAP_ADMIN_EMAIL,
+    BOOTSTRAP_ADMIN_PASSWORD,
+    BOOTSTRAP_ADMIN_ROLE,
+  } = process.env;
+  const bootstrapValues = [
+    configuredBootstrapRf,
+    BOOTSTRAP_ADMIN_NAME,
+    BOOTSTRAP_ADMIN_EMAIL,
+    BOOTSTRAP_ADMIN_PASSWORD,
+  ];
+  const hasBootstrapConfiguration = bootstrapValues.every((value) => value?.trim());
+  const isProduction = process.env.NODE_ENV === "production";
+
+  if (!hasBootstrapConfiguration) {
+    const message = "No active administrator exists. Set BOOTSTRAP_ADMIN_RF, BOOTSTRAP_ADMIN_NAME, BOOTSTRAP_ADMIN_EMAIL and BOOTSTRAP_ADMIN_PASSWORD.";
+    if (isProduction) throw new Error(message);
+    console.warn(message);
+  } else {
+    const rf = configuredBootstrapRf.trim();
+    const name = BOOTSTRAP_ADMIN_NAME.trim();
+    const email = BOOTSTRAP_ADMIN_EMAIL.trim().toLowerCase();
+    const role = BOOTSTRAP_ADMIN_ROLE?.trim() || "Diretoria";
+
+    if (!rfPattern.test(rf)) {
+      throw new Error("BOOTSTRAP_ADMIN_RF must contain exactly 7 digits.");
+    }
+    if (!name || name.length > 120) {
+      throw new Error("BOOTSTRAP_ADMIN_NAME must contain between 1 and 120 characters.");
+    }
+    if (email.length > 254 || !emailPattern.test(email)) {
+      throw new Error("BOOTSTRAP_ADMIN_EMAIL must use the @senaisp.edu.br domain and be at most 254 characters.");
+    }
+    if (!isValidPassword(BOOTSTRAP_ADMIN_PASSWORD)) {
+      throw new Error("BOOTSTRAP_ADMIN_PASSWORD must contain at least 12 characters and no more than 72 UTF-8 bytes.");
+    }
+    if (!adminRoles.has(role)) {
+      throw new Error("BOOTSTRAP_ADMIN_ROLE must be Diretoria, Secretaria or Orientador de Educação Digital.");
+    }
+
+    const existingAccount = database.prepare(`
+      SELECT 1 FROM users WHERE rf = ? COLLATE NOCASE OR email = ? COLLATE NOCASE
+    `).get(rf, email);
+    if (existingAccount) {
+      throw new Error("The bootstrap administrator's RF or email is already assigned to another account.");
+    }
+
+    const passwordHash = bcrypt.hashSync(BOOTSTRAP_ADMIN_PASSWORD, 12);
+    database.prepare(`
+      INSERT INTO users (rf, name, email, role, password_hash, password_updated_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `).run(rf, name, email, role, passwordHash, new Date().toISOString());
+    console.info(`Initial ${role} account created from environment configuration.`);
+  }
+}
+
+export { adminRoles, database, databasePath, developerAccessEnabled, publicRoles };

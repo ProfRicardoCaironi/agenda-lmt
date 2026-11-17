@@ -7,7 +7,7 @@ export default function Header({
   menuOpen,
 }) {
   const nome = funcionario?.nome || 'Funcionário'
-  const registro = funcionario?.registro || 'Sem registro'
+  const rf = funcionario?.rf || 'Sem registro'
   const iniciais = nome
     .split(' ')
     .map(parte => parte[0])
@@ -41,7 +41,7 @@ export default function Header({
           </span>
           <span className="user-details">
             <strong>{nome}</strong>
-            <small>RM {registro}</small>
+            <small>Registro funcional: {rf}</small>
           </span>
           <span className="chevron">⌄</span>
         </button>

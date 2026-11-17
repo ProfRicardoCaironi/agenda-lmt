@@ -9,6 +9,7 @@ import Cadastro from "./componentes/autenticacao/Cadastro";
 import AlterarSenha from "./componentes/autenticacao/AlterarSenha";
 import LoanModal from "./componentes/emprestimos/LoanModal";
 import ReturnModal from "./componentes/emprestimos/ReturnModal";
+import imprimirComprovanteEmprestimo from "./utilitarios/imprimirComprovanteEmprestimo";
 
 import DashboardPage from "./paginas/DashboardPage";
 import DevicesPage from "./paginas/DevicesPage";
@@ -35,6 +36,7 @@ const valoresIniciais = {
   loans: [],
   history: [],
   rooms: [],
+  reminders: [],
   activities: [],
   users: [],
 };
@@ -46,7 +48,7 @@ export default function App() {
   const [telaDeAcesso, setTelaDeAcesso] = useState("login");
   const [mensagemLogin, setMensagemLogin] = useState("");
   const [erroLogin, setErroLogin] = useState("");
-  const [rmParaAtualizarSenha, setRmParaAtualizarSenha] = useState("");
+  const [registroFuncionalParaAtualizarSenha, setRegistroFuncionalParaAtualizarSenha] = useState("");
   const [avisoAcesso, setAvisoAcesso] = useState("");
   const [erroOperacao, setErroOperacao] = useState("");
   const [paginaAtiva, setPaginaAtiva] = useState("home");
@@ -60,12 +62,13 @@ export default function App() {
     funcoesComAcessoAdmin.includes(funcionario?.funcao);
 
   const carregarDados = useCallback(async (usuario) => {
-    const [devicesResponse, loansResponse, historyResponse, roomsResponse] =
+    const [devicesResponse, loansResponse, historyResponse, roomsResponse, remindersResponse] =
       await Promise.all([
         api("/devices"),
         api("/loans"),
         api("/history"),
         api("/rooms"),
+        api("/notifications"),
       ]);
 
     const extras =
@@ -78,6 +81,7 @@ export default function App() {
       loans: loansResponse.loans,
       history: historyResponse.history,
       rooms: roomsResponse.rooms,
+      reminders: remindersResponse.reminders,
       activities: extras[0].activities,
       users: extras[1].users,
     });
@@ -112,12 +116,31 @@ export default function App() {
     };
   }, [carregarDados]);
 
+  useEffect(() => {
+    if (!funcionario) return undefined;
+    let ativo = true;
+    const timer = setInterval(async () => {
+      try {
+        const { reminders } = await api("/notifications");
+        if (ativo) setDados((current) => ({ ...current, reminders }));
+      } catch (error) {
+        if (ativo) setErroOperacao(error.message);
+      }
+    }, 60_000);
+    return () => {
+      ativo = false;
+      clearInterval(timer);
+    };
+  }, [funcionario]);
+
   async function recarregar() {
     if (!funcionario) return;
     try {
       await carregarDados(funcionario);
-    } catch {
-      setErroOperacao("A alteração foi salva, mas não foi possível atualizar os dados. Recarregue a página.");
+    } catch (error) {
+      setErroOperacao(
+        `A alteração foi salva, mas não foi possível atualizar os dados: ${error.message}`,
+      );
     }
   }
 
@@ -156,10 +179,10 @@ export default function App() {
     setTelaDeAcesso("login");
   }
 
-  async function solicitarRecuperacaoSenha(rm) {
+  async function solicitarRecuperacaoSenha(registroFuncional) {
     return api("/auth/password-reset/request", {
       method: "POST",
-      body: { rm },
+      body: { rf: registroFuncional },
     });
   }
 
@@ -178,7 +201,7 @@ export default function App() {
     } catch (error) {
       setMensagemLogin("");
       if (error instanceof ApiError && error.status === 428) {
-        setRmParaAtualizarSenha(credenciais.rm);
+        setRegistroFuncionalParaAtualizarSenha(credenciais.rf);
         setErroLogin("");
         setTelaDeAcesso("alterar-senha");
       } else {
@@ -300,22 +323,22 @@ export default function App() {
   }
 
   async function sair() {
+    let mensagemErroLogout = "";
     try {
       await api("/auth/logout", { method: "POST" });
     } catch (error) {
-      setErroOperacao(error.message);
-    } finally {
-      setFuncionario(null);
-      setDados(valoresIniciais);
-      setEmprestimoParaDevolver(null);
-      setAparelhoSelecionado(null);
-      setErroOperacao("");
-      setAvisoAcesso("");
-      setErroLogin("");
-      setMensagemLogin("");
-      setTelaDeAcesso("login");
-      setPaginaAtiva("home");
+      mensagemErroLogout = `Não foi possível confirmar o encerramento da sessão: ${error.message}`;
     }
+    setFuncionario(null);
+    setDados(valoresIniciais);
+    setEmprestimoParaDevolver(null);
+    setAparelhoSelecionado(null);
+    setErroOperacao(mensagemErroLogout);
+    setAvisoAcesso("");
+    setErroLogin("");
+    setMensagemLogin("");
+    setTelaDeAcesso("login");
+    setPaginaAtiva("home");
   }
 
   if (carregando) {
@@ -326,7 +349,7 @@ export default function App() {
     if (telaDeAcesso === "alterar-senha") {
       return (
         <AlterarSenha
-          initialRm={rmParaAtualizarSenha}
+          initialRegistroFuncional={registroFuncionalParaAtualizarSenha}
           onRequestCode={solicitarRecuperacaoSenha}
           onSubmit={alterarSenhaAntesDoLogin}
           onBack={() => {
@@ -376,21 +399,25 @@ export default function App() {
   const PaginaAtual = paginaGestorAtiva ? AdminPage : paginas[paginaAtiva];
   const [titulo, subtitulo] = dadosPaginas[chavePagina];
   const meusEmprestimos = dados.loans.filter(
-    (loan) => loan.ownerRm === funcionario.registro,
+    (loan) => loan.ownerRf === funcionario.rf,
   );
   const meuHistorico = dados.history.filter(
-    (loan) => loan.ownerRm === funcionario.registro,
+    (loan) => loan.ownerRf === funcionario.rf,
   );
   const podeDevolverEmprestimo = (loan) =>
-    loan.ownerRm === funcionario.registro &&
+    (podeAcessarAdmin || loan.ownerRf === funcionario.rf) &&
     ["Em uso", "Atrasado"].includes(loan.status);
+  const emitirComprovante = (loan) =>
+    imprimirComprovanteEmprestimo(loan);
   const propriedadesDaPagina = {
     home: {
       onNavigate: navegar,
       loans: dados.loans,
+      reminders: dados.reminders,
       devices: dados.devices,
       onReturn: setEmprestimoParaDevolver,
       canReturn: podeDevolverEmprestimo,
+      onReceipt: emitirComprovante,
       funcionario,
     },
     devices: {
@@ -404,6 +431,8 @@ export default function App() {
       loans: dados.loans,
       onReturn: setEmprestimoParaDevolver,
       canReturn: podeDevolverEmprestimo,
+      onReceipt: emitirComprovante,
+      canSeeAllLoans: podeAcessarAdmin,
     },
     history: {
       history: podeAcessarAdmin ? dados.history : meuHistorico,
@@ -418,12 +447,14 @@ export default function App() {
     admin: {
       funcionario,
       loans: dados.loans,
+      reminders: dados.reminders,
       devices: dados.devices,
       rooms: dados.rooms,
       history: dados.history,
       activities: dados.activities,
       users: dados.users,
       onReturn: setEmprestimoParaDevolver,
+      onReceipt: emitirComprovante,
       onApproveLoan: aprovarEmprestimo,
       onRejectLoan: recusarEmprestimo,
       onSaveDevice: salvarAparelho,

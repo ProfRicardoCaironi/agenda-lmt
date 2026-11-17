@@ -1,4 +1,5 @@
 import Icon from "../comuns/Icon";
+import BrandMark from "../comuns/BrandMark";
 import { itensNavegacao } from '../../dados/mockData'
 
 export default function Sidebar({ active, onNavigate, onLogout }) {
@@ -10,7 +11,7 @@ export default function Sidebar({ active, onNavigate, onLogout }) {
         onClick={() => onNavigate("home")}
         aria-label="Voltar para a Home"
       >
-        <div className="brand-mark">SESI<br />SENAI</div>
+        <BrandMark />
         <div>
           <strong>Agenda</strong>
           <span>LMT</span>

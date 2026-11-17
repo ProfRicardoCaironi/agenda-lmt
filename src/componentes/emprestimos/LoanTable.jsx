@@ -1,8 +1,14 @@
-import React from 'react';
 import Badge from "../comuns/Badge";
+import DeviceIcon from "../comuns/DeviceIcon";
 import rotuloStatusEmprestimo from "../../utilitarios/rotuloStatusEmprestimo";
 
-export default function LoanTable({ rows, compact = false, onReturn, canReturn }) {
+export default function LoanTable({
+  rows,
+  compact = false,
+  onReturn,
+  canReturn,
+  onReceipt,
+}) {
   return (
     <div className={`table-wrap ${compact ? "compact-table" : ""}`}>
       <table>
@@ -16,13 +22,13 @@ export default function LoanTable({ rows, compact = false, onReturn, canReturn }
             <th>Data</th>
             <th>Devolução prevista</th>
             <th>Status</th>
-            {onReturn && <th />}
+            {(onReturn || onReceipt) && <th>Ações</th>}
           </tr>
         </thead>
         <tbody>
           {rows.length === 0 ? (
             <tr>
-              <td colSpan={onReturn ? 9 : 8} className="empty-cell">
+              <td colSpan={onReturn || onReceipt ? 9 : 8} className="empty-cell">
                 Nenhum empréstimo registrado.
               </td>
             </tr>
@@ -32,10 +38,7 @@ export default function LoanTable({ rows, compact = false, onReturn, canReturn }
                 <td>
                   <div className="device-cell">
                     <span className="mini-device">
-                      {row.device.includes("Galaxy") ||
-                      row.device.includes("Motorola")
-                        ? "▯"
-                        : "▣"}
+                      <DeviceIcon name={row.device} />
                     </span>
                     <strong>{row.device}</strong>
                   </div>
@@ -51,16 +54,29 @@ export default function LoanTable({ rows, compact = false, onReturn, canReturn }
                     {rotuloStatusEmprestimo(row.status)}
                   </Badge>
                 </td>
-                {onReturn && (
+                {(onReturn || onReceipt) && (
                   <td>
-                    {(!canReturn || canReturn(row)) && (
-                      <button
-                        className="return-button"
-                        onClick={() => onReturn(row)}
-                      >
-                        Devolver
-                      </button>
-                    )}
+                    <div className="admin-row-actions">
+                      {onReturn && (!canReturn || canReturn(row)) && (
+                        <button
+                          type="button"
+                          className="return-button"
+                          onClick={() => onReturn(row)}
+                        >
+                          Devolver
+                        </button>
+                      )}
+                      {onReceipt && (
+                        <button
+                          type="button"
+                          className="return-button"
+                          onClick={() => onReceipt(row)}
+                          aria-label={`Emitir comprovante do empréstimo de ${row.device}`}
+                        >
+                          Comprovante
+                        </button>
+                      )}
+                    </div>
                   </td>
                 )}
               </tr>

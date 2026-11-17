@@ -10,6 +10,7 @@ export default function ReturnModal({ loan, onClose, onConfirm }) {
   useEffect(() => () => clearTimeout(timerRef.current), []);
 
   const handleClose = () => {
+    if (salvando) return;
     clearTimeout(timerRef.current);
     timerRef.current = null;
     setSucesso(false);
@@ -37,6 +38,7 @@ export default function ReturnModal({ loan, onClose, onConfirm }) {
     timerRef.current = setTimeout(() => {
       timerRef.current = null;
       setSucesso(false);
+      setSalvando(false);
       onClose();
     }, 1500);
   };
@@ -67,10 +69,17 @@ export default function ReturnModal({ loan, onClose, onConfirm }) {
   };
 
   return ReactDOM.createPortal(
-    <div style={backdropStyle} onMouseDown={handleClose}>
+    <div
+      style={backdropStyle}
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) handleClose();
+      }}
+    >
       <div style={modalStyle} onMouseDown={(event) => event.stopPropagation()}>
-        <button 
-          onClick={handleClose} 
+        <button
+          type="button"
+          onClick={handleClose}
+          disabled={salvando}
           style={{ position: 'absolute', top: '15px', right: '15px', background: 'none', border: 'none', fontSize: '1.5rem', cursor: 'pointer' }}
         >
           ×
@@ -100,11 +109,11 @@ export default function ReturnModal({ loan, onClose, onConfirm }) {
             <div style={{ marginBottom: '20px', fontSize: '0.95rem', color: '#444', background: '#f9f9f9', padding: '12px', borderRadius: '8px' }}>
               <p style={{ margin: '4px 0' }}><strong>Sala de aula:</strong> {loan.room}</p>
               <p style={{ margin: '4px 0' }}><strong>Função:</strong> {loan.department}</p>
-              <p style={{ margin: '4px 0' }}><strong>Data do Empréstimo:</strong> {loan.date}</p>
+              <p style={{ margin: '4px 0' }}><strong>Data do Empréstimo:</strong> {loan.date}</p>
               <p style={{ margin: '4px 0' }}><strong>Devolução prevista:</strong> {loan.returnTime || 'Não informada'}</p>
             </div>
 
-            <button 
+            <button
               onClick={handleConfirmarDevolucao}
               disabled={salvando}
               style={{ width: '100%', padding: '12px', backgroundColor: '#e53935', color: 'white', border: 'none', borderRadius: '6px', fontWeight: 'bold', cursor: 'pointer' }}

@@ -1,4 +1,6 @@
 import { useState } from "react";
+import DeviceIcon from "../componentes/comuns/DeviceIcon";
+import Icon from "../componentes/comuns/Icon";
 
 export default function MapPage({ rooms = [] }) {
   const [selectedRoomId, setSelectedRoomId] = useState("lab-04");
@@ -8,11 +10,13 @@ export default function MapPage({ rooms = [] }) {
   const classroomsByBlock = (block) => mapRooms.filter(
     (room) => room.kind === "Sala de aula" && room.block === block,
   );
-  const blockLabels = { A: "BLOCO KIDS A", B: "BLOCO KIDS B", C: "BLOCO C", D: "BLOCO D" };
+  const blockLabels = { A: "BLOCO KIDS A", B: "BLOCO KIDS B", C: "BLOCO 1", D: "BLOCO 2" };
 
   if (!selectedRoom) {
     return <div className="page-content empty-state">Nenhum local cadastrado.</div>;
   }
+
+  const selectedRoomName = nomeSalaNoMapa(selectedRoom);
 
   return (
     <div className="page-content">
@@ -76,9 +80,9 @@ export default function MapPage({ rooms = [] }) {
             {selectedRoom.kind === "Sala de aula" ? `${blockLabels[selectedRoom.block || "A"]} · SALA SELECIONADA` : "ACERVO SELECIONADO"}
           </span>
           <div className="room-detail-title">
-            <div className="room-pin">⌆</div>
+            <div className="room-pin"><Icon name={selectedRoom.kind === "Acervo" ? "inventory" : "map"} /></div>
             <div>
-              <h3>{selectedRoom.name}</h3>
+              <h3>{selectedRoomName}</h3>
               <p>{selectedRoom.kind}</p>
             </div>
           </div>
@@ -89,14 +93,14 @@ export default function MapPage({ rooms = [] }) {
           {selectedRoom.kind === "Acervo" ? (
             selectedRoom.devices.map((device) => (
               <div className="used-device" key={device}>
-                <span className="mini-device">{device === "Livre" ? "✓" : "▣"}</span>
+                <span className="mini-device">{device === "Livre" ? <Icon name="check" /> : <DeviceIcon name={device} />}</span>
                 <strong>{device}</strong>
               </div>
             ))
           ) : selectedRoom.loans?.length ? (
             selectedRoom.loans.map((loan) => (
               <div className="used-device room-loan" key={loan.id}>
-                <span className="mini-device">▣</span>
+                <span className="mini-device"><DeviceIcon name={loan.device} /></span>
                 <div>
                   <strong>{loan.qty} × {loan.device}</strong>
                   <small>Devolução prevista: {loan.returnTime}</small>
@@ -104,7 +108,11 @@ export default function MapPage({ rooms = [] }) {
               </div>
             ))
           ) : (
-            <p className="room-empty">Nenhum empréstimo ativo nesta sala.</p>
+            <p className="room-empty">
+              {selectedRoom.isOccupied
+                ? "Há um empréstimo ativo nesta sala. Os dados são restritos ao responsável e à administração."
+                : "Nenhum empréstimo ativo nesta sala."}
+            </p>
           )}
         </aside>
       </div>
@@ -127,19 +135,26 @@ function RoomBlock({
           type="button"
           key={room.id}
           aria-pressed={selectedRoom.id === room.id}
-          className={`room ${selectedRoom.id === room.id ? "selected" : ""} ${room.kind !== "Acervo" && (room.devices.length === 0 || room.devices[0] === "Livre") ? "free-room" : ""}`}
+          className={`room ${selectedRoom.id === room.id ? "selected" : ""} ${room.kind !== "Acervo" && !room.isOccupied ? "free-room" : ""}`}
           onClick={() => onSelect(room)}
         >
-          <strong>{room.name}</strong>
+          <strong>{nomeSalaNoMapa(room)}</strong>
           <small>
             {room.kind === "Acervo"
               ? room.kind
-              : room.loans?.length
-                ? `${room.loans.length} empréstimo${room.loans.length === 1 ? "" : "s"} ativo${room.loans.length === 1 ? "" : "s"}`
+              : room.isOccupied
+                ? "Em uso"
                 : "Livre"}
           </small>
         </button>
       ))}
     </div>
   );
+}
+
+function nomeSalaNoMapa(room) {
+  const blockName = { C: "1", D: "2" }[room.block];
+  if (!blockName) return room.name;
+
+  return room.name.replace(/ - Bloco [CD]$/, ` - Bloco ${blockName}`);
 }

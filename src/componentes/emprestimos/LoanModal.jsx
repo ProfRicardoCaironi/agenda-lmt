@@ -1,5 +1,6 @@
 
 import React, { useEffect, useRef, useState } from 'react';
+import DeviceIcon from '../comuns/DeviceIcon';
 import deviceVisualTone from '../../utilitarios/deviceTone.js';
 import { criarDataHorarioEscolar, partesHorarioEscolar } from '../../utilitarios/horarioEscolar.js';
 
@@ -110,10 +111,19 @@ export default function LoanModal({ device, rooms = [], onClose, onConfirm }) {
     }, 1500);
   };
 
+  const handleClose = () => {
+    if (!salvando) onClose();
+  };
+
   return (
-    <div className="modal-backdrop" onMouseDown={onClose}>
+    <div
+      className="modal-backdrop"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) handleClose();
+      }}
+    >
       <div className="modal" onMouseDown={(event) => event.stopPropagation()}>
-        <button className="modal-close" onClick={onClose}>
+        <button className="modal-close" onClick={handleClose} disabled={salvando}>
           ×
         </button>
 
@@ -132,7 +142,7 @@ export default function LoanModal({ device, rooms = [], onClose, onConfirm }) {
             </p>
             <div className="modal-device">
               <div className={`device-visual visual-${visualTone}`}>
-                <span>{device.icon}</span>
+                <DeviceIcon type={device.type} name={device.name} />
               </div>
               <div>
                 <strong>{device.name}</strong>
