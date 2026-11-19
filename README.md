@@ -52,6 +52,8 @@ Para produção, configure `NODE_ENV=production`, `PORT` (se exigido pela plataf
 
 Para compatibilidade de atualização, o servidor ainda aceita as variáveis antigas `BOOTSTRAP_ADMIN_RM` e `DEV_ADMIN_RM`, assim como o campo `rm` em requisições antigas. Prefira os nomes novos `*_RF`; se a variável antiga e a nova forem definidas ao mesmo tempo, os valores precisam coincidir. Ao iniciar, bancos existentes migram automaticamente a coluna `users.rm` para `users.rf`, preservando os registros.
 
+Uma migração remove do inventário os registros antigos `Dell Latitude 5420`, `Lenovo ThinkPad E14` e `Samsung Galaxy A54`, junto com os empréstimos associados; os demais aparelhos e históricos permanecem.
+
 O banco recebe um backup ao iniciar a API e a cada 24 horas. Por padrão, os arquivos ficam em `data/backups/`; `BACKUP_DIRECTORY` permite apontar para outro diretório no volume persistente. São mantidos os sete backups mais recentes. Para restaurar, pare a API, copie um backup para um novo arquivo SQLite no volume persistente, atualize `DATABASE_PATH` para esse arquivo e reinicie. Guarde também cópias fora do volume/servidor: os backups locais não protegem contra perda do próprio volume.
 
 Se o servidor receber tráfego por um proxy reverso, configure `TRUST_PROXY_HOPS` com a quantidade exata de proxies confiáveis entre a internet e a API. Deixe a variável vazia quando a API receber conexões diretamente.

@@ -312,6 +312,12 @@ test("authenticates, enforces admin permissions and persists lending workflows",
     },
   });
   assert.equal(createdDevice.response.status, 201);
+  const listedDevices = await api("/api/devices", { cookie: adminCookie });
+  assert.ok(listedDevices.result.devices.some((device) => device.id === createdDevice.result.id));
+  const roomsWithNewDevice = await api("/api/rooms", { cookie: adminCookie });
+  assert.ok(roomsWithNewDevice.result.rooms
+    .find((room) => room.name === "LMT")
+    .devices.some((device) => device.includes("Notebook de teste")));
   const invalidDeviceUpdate = await api(`/api/admin/devices/${createdDevice.result.id}`, {
     method: "PUT",
     cookie: adminCookie,
@@ -484,8 +490,27 @@ test("authenticates, enforces admin permissions and persists lending workflows",
   assert.equal(profileUpdate.result.user.nome, "Funcionário atualizado");
   assert.equal(profileUpdate.result.user.email, "staff@senaisp.edu.br");
   assert.equal(profileUpdate.result.user.foto, profilePhoto);
+
+  const nameOnlyProfileUpdate = await api("/api/auth/profile", {
+    method: "PUT",
+    cookie: staffCookie,
+    body: { nome: "Funcionário somente nome" },
+  });
+  assert.equal(nameOnlyProfileUpdate.response.status, 200);
+  assert.equal(nameOnlyProfileUpdate.result.user.nome, "Funcionário somente nome");
+  assert.equal(nameOnlyProfileUpdate.result.user.foto, profilePhoto);
+
+  const photoOnlyProfileUpdate = await api("/api/auth/profile", {
+    method: "PUT",
+    cookie: staffCookie,
+    body: { foto: null },
+  });
+  assert.equal(photoOnlyProfileUpdate.response.status, 200);
+  assert.equal(photoOnlyProfileUpdate.result.user.nome, "Funcionário somente nome");
+  assert.equal(photoOnlyProfileUpdate.result.user.foto, null);
+
   const updatedProfile = await api("/api/auth/me", { cookie: staffCookie });
-  assert.equal(updatedProfile.result.user.foto, profilePhoto);
+  assert.equal(updatedProfile.result.user.foto, null);
 
   const rejectedPasswordChange = await api("/api/auth/change-password", {
     method: "POST",
@@ -887,6 +912,16 @@ test("developer admin access accepts only the configured 4-digit code from loopb
   assert.equal(adminUsers.response.status, 200);
   assert.ok(adminUsers.result.users.every((user) => user.registro !== "4201"));
 
+  const devLookup = new Database(testDatabasePath);
+  const devId = devLookup.prepare("SELECT id FROM users WHERE rf = ?").get("4201").id;
+  devLookup.close();
+  const blockedDevActivation = await api(`/api/admin/users/${devId}/active`, {
+    method: "PUT",
+    cookie: adminCookie,
+    body: { active: false },
+  });
+  assert.equal(blockedDevActivation.response.status, 400);
+
   const blockedPasswordChange = await api("/api/auth/change-password", {
     method: "POST",
     body: {
@@ -911,11 +946,78 @@ test("retains accounts, inventory and loan history after a server restart", asyn
   adminCookie = login.response.headers.get("set-cookie").split(";")[0];
 
   const inventory = await api("/api/devices", { cookie: adminCookie });
-  assert.equal(inventory.result.devices.find((device) => device.id === 1).available, 35);
+  assert.ok(inventory.result.devices.length >= 5);
   assert.ok(inventory.result.devices.some((device) => device.name === "Dell - A"));
+  assert.equal(inventory.result.devices.some((device) => device.name === "Dell Latitude 5420"), false);
 
   const persistedHistory = await api("/api/history", { cookie: adminCookie });
   assert.equal(persistedHistory.result.history[0].device, "Dell - A");
+});
+
+test("removes retired devices and their loan records during database migration", () => {
+  const migrationDatabasePath = path.join(temporaryDirectory, "retired-devices.sqlite");
+  const migrationEnvironment = {
+    ...serverEnvironment,
+    DATABASE_PATH: migrationDatabasePath,
+  };
+  const initializeDatabase = spawnSync(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `import { database } from "./server/database.js";
+       database.prepare("DELETE FROM app_migrations WHERE name = ?")
+         .run("remove-retired-device-records-v1");
+       const names = ["Dell Latitude 5420", "Lenovo ThinkPad E14", "Samsung Galaxy A54"];
+       const insertDevice = database.prepare(
+         "INSERT INTO devices (name, type, brand, total, available, location) VALUES (?, 'Notebook', 'Legada', 1, 1, 'LMT')",
+       );
+       const insertLoan = database.prepare(
+         "INSERT INTO loans (owner_id, device_id, responsible, qty, room_id, created_at, return_time, status, returned_at) VALUES (?, ?, 'Teste', 1, 'lab-01', ?, '12:00', 'Devolvido', ?)",
+       );
+       const ownerId = database.prepare("SELECT id FROM users WHERE rf = ?").get("1234567").id;
+       for (const name of names) {
+         const deviceId = insertDevice.run(name).lastInsertRowid;
+         const now = new Date().toISOString();
+         insertLoan.run(ownerId, deviceId, now, now);
+       }
+       const currentDeviceId = database.prepare("SELECT id FROM devices WHERE name = ?").get("Dell - A").id;
+       const now = new Date().toISOString();
+       insertLoan.run(ownerId, currentDeviceId, now, now);
+       database.close();`,
+    ],
+    { cwd: path.resolve("."), env: migrationEnvironment, encoding: "utf8", timeout: 10_000 },
+  );
+  assert.equal(initializeDatabase.status, 0, initializeDatabase.stderr);
+
+  const migrateDatabase = spawnSync(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `import { database } from "./server/database.js";
+       const names = ["Dell Latitude 5420", "Lenovo ThinkPad E14", "Samsung Galaxy A54"];
+       const placeholders = names.map(() => "?").join(", ");
+       const devices = database.prepare(
+         "SELECT COUNT(*) AS count FROM devices WHERE name IN (" + placeholders + ")",
+       ).get(...names).count;
+       const loans = database.prepare(
+         "SELECT COUNT(*) AS count FROM loans JOIN devices ON devices.id = loans.device_id WHERE devices.name IN (" + placeholders + ")",
+       ).get(...names).count;
+       const retainedLoans = database.prepare(
+         "SELECT COUNT(*) AS count FROM loans JOIN devices ON devices.id = loans.device_id WHERE devices.name = ?",
+       ).get("Dell - A").count;
+       console.log(JSON.stringify({ devices, loans, retainedLoans }));
+       database.close();`,
+    ],
+    { cwd: path.resolve("."), env: migrationEnvironment, encoding: "utf8", timeout: 10_000 },
+  );
+  assert.equal(migrateDatabase.status, 0, migrateDatabase.stderr);
+  assert.deepEqual(JSON.parse(migrateDatabase.stdout.trim().split(/\r?\n/).at(-1)), {
+    devices: 0,
+    loans: 0,
+    retainedLoans: 1,
+  });
 });
 
 test("sends a single 24-hour reminder email for an active loan", async () => {
@@ -1125,6 +1227,25 @@ test("requires and bootstraps a real administrator for production", async () => 
     }
 
     assert.equal(setup?.hasAdmin, true);
+    assert.equal(setup?.developerAccess, false);
+    const productionBaseUrl = `http://127.0.0.1:${serverPort}`;
+    const homePage = await fetch(`${productionBaseUrl}/`);
+    assert.equal(homePage.status, 200);
+    assert.match(homePage.headers.get("content-type") || "", /text\/html/i);
+    assert.match(await homePage.text(), /Agenda LMT/);
+    const favicon = await fetch(`${productionBaseUrl}/favicon.svg`);
+    assert.equal(favicon.status, 200);
+    assert.match(favicon.headers.get("content-type") || "", /image\/svg\+xml/i);
+
+    const developerLogin = await fetch(`${productionBaseUrl}/api/dev/auth/login`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Requested-With": "XMLHttpRequest",
+      },
+      body: JSON.stringify({ rf: "4201" }),
+    });
+    assert.equal(developerLogin.status, 404);
     const database = new Database(productionDatabasePath, { readonly: true });
     const administrator = database.prepare(
       "SELECT role FROM users WHERE rf = ? AND active = 1 AND is_dev = 0",

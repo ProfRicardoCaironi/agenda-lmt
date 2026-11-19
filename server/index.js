@@ -465,7 +465,6 @@ const loanSelect = `
   JOIN devices ON devices.id = loans.device_id
   JOIN rooms ON rooms.id = loans.room_id
 `;
-
 app.get("/api/setup/status", (_request, response) => {
   response.json({
     hasUsers: database.prepare("SELECT EXISTS(SELECT 1 FROM users) AS value").get().value === 1,
@@ -700,17 +699,22 @@ app.post("/api/auth/password-reset/confirm", passwordResetLimiter, async (reques
 app.put("/api/auth/profile", requireAuth, (request, response) => {
   const { nome, foto } = request.body || {};
   const fields = Object.keys(request.body || {});
+  const hasName = Object.hasOwn(request.body || {}, "nome");
+  const hasPhoto = Object.hasOwn(request.body || {}, "foto");
   if (
     fields.some((field) => !["nome", "foto"].includes(field)) ||
-    typeof nome !== "string" || !nome.trim() || nome.trim().length > 120 ||
-    (foto !== null && (
+    (!hasName && !hasPhoto) ||
+    (hasName && (
+      typeof nome !== "string" || !nome.trim() || nome.trim().length > 120
+    )) ||
+    (hasPhoto && foto !== null && (
       typeof foto !== "string" ||
       foto.length > maxProfilePhotoDataUrlLength ||
       !/^data:image\/(jpeg|png|webp);base64,([A-Za-z0-9+/]+={0,2})$/.test(foto)
     ))
   ) return response.status(400).json({ error: "Informe um nome válido e uma foto JPEG, PNG ou WebP de até 180 KB." });
 
-  if (foto) {
+  if (hasPhoto && foto) {
     const [, mime, encoded] = foto.match(/^data:image\/(jpeg|png|webp);base64,([A-Za-z0-9+/]+={0,2})$/);
     const image = Buffer.from(encoded, "base64");
     const hasSignature = mime === "jpeg"
@@ -724,8 +728,12 @@ app.put("/api/auth/profile", requireAuth, (request, response) => {
     }
   }
 
-  database.prepare("UPDATE users SET name = ?, avatar = ? WHERE id = ?")
-    .run(nome.trim(), foto, request.user.id);
+  const current = findUserById.get(request.user.id);
+  database.prepare("UPDATE users SET name = ?, avatar = ? WHERE id = ?").run(
+    hasName ? nome.trim() : current.name,
+    hasPhoto ? foto : current.avatar,
+    request.user.id,
+  );
   createActivity(request.user.id, "Perfil atualizado");
   response.json({
     user: publicUser(findUserById.get(request.user.id)),
@@ -752,7 +760,9 @@ app.get("/api/devices", requireAuth, (_request, response) => {
 app.get("/api/rooms", requireAuth, (request, response) => {
   const canSeeAllLoans = adminRoles.has(request.user.role);
   const roomsList = database.prepare("SELECT * FROM rooms ORDER BY name").all();
-  const inventoryDevices = database.prepare("SELECT name, location, total, available FROM devices ORDER BY name").all();
+  const inventoryDevices = database.prepare(
+    "SELECT name, location, total, available FROM devices ORDER BY name",
+  ).all();
   const activeLoans = database.prepare(`
     ${loanSelect}
     WHERE loans.status = 'Em uso'
@@ -1020,7 +1030,12 @@ app.post("/api/loans/:id/return", requireAuth, (request, response) => {
 
 app.post("/api/admin/devices", requireAuth, requireAdmin, (request, response) => {
   const { name, type, brand, total, location, tone, icon } = request.body || {};
-  if (!isValidDevice({ name, type, brand, total }) || !["LMT", "Maker"].includes(location)) {
+  if (
+    !isValidDevice({ name, type, brand, total }) ||
+    !["LMT", "Maker"].includes(location) ||
+    (tone !== undefined && (typeof tone !== "string" || tone.length > 30)) ||
+    (icon !== undefined && (typeof icon !== "string" || !icon.trim() || icon.length > 16))
+  ) {
     return response.status(400).json({ error: "Dados do aparelho inválidos." });
   }
   try {
@@ -1054,7 +1069,11 @@ app.put("/api/admin/devices/:id", requireAuth, requireAdmin, (request, response)
   const id = positiveId(request.params.id);
   if (!id) return response.status(400).json({ error: "Identificador de aparelho inválido." });
   const { name, type, brand, total, location, tone, icon } = request.body || {};
-  if (!isValidDevice({ name, type, brand, total })) {
+  if (
+    !isValidDevice({ name, type, brand, total }) ||
+    (tone !== undefined && (typeof tone !== "string" || tone.length > 30)) ||
+    (icon !== undefined && (typeof icon !== "string" || !icon.trim() || icon.length > 16))
+  ) {
     return response.status(400).json({ error: "Dados inválidos ou total menor que as unidades já emprestadas." });
   }
 
@@ -1297,11 +1316,11 @@ app.put("/api/admin/users/:id/active", requireAuth, requireAdmin, (request, resp
   const active = request.body?.active;
   if (typeof active !== "boolean") return response.status(400).json({ error: "Informe o novo estado da conta." });
   if (id === request.user.id && !active) return response.status(400).json({ error: "Não é possível desativar sua própria conta." });
+  const target = database.prepare("SELECT role, is_dev FROM users WHERE id = ?").get(id);
+  if (target?.is_dev) {
+    return response.status(400).json({ error: "Contas de desenvolvedor não podem ser gerenciadas por esta tela." });
+  }
   if (!active) {
-    const target = database.prepare("SELECT role, is_dev FROM users WHERE id = ?").get(id);
-    if (target?.is_dev) {
-      return response.status(400).json({ error: "Contas de desenvolvedor não podem ser gerenciadas por esta tela." });
-    }
     if (target && adminRoles.has(target.role)) {
       const activeAdmins = database.prepare(`
         SELECT COUNT(*) AS count FROM users

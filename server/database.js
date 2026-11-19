@@ -318,6 +318,32 @@ const migrateLegacyDevices = database.transaction(() => {
     .run(migrationName, new Date().toISOString());
 });
 migrateLegacyDevices();
+
+const retiredDeviceNames = [
+  "Dell Latitude 5420",
+  "Lenovo ThinkPad E14",
+  "Samsung Galaxy A54",
+];
+const removeRetiredDevices = database.transaction(() => {
+  const migrationName = "remove-retired-device-records-v1";
+  if (database.prepare("SELECT 1 FROM app_migrations WHERE name = ?").get(migrationName)) return;
+
+  const placeholders = retiredDeviceNames.map(() => "?").join(", ");
+  const devices = database.prepare(
+    `SELECT id FROM devices WHERE name IN (${placeholders})`,
+  ).all(...retiredDeviceNames);
+  const deleteLoans = database.prepare("DELETE FROM loans WHERE device_id = ?");
+  const deleteDevice = database.prepare("DELETE FROM devices WHERE id = ?");
+  for (const { id } of devices) {
+    deleteLoans.run(id);
+    deleteDevice.run(id);
+  }
+
+  database.prepare("INSERT INTO app_migrations (name, applied_at) VALUES (?, ?)")
+    .run(migrationName, new Date().toISOString());
+});
+removeRetiredDevices();
+
 for (const device of aparelhos) insertDevice.run(device);
 const migrateSeededDeviceLocations = database.transaction(() => {
   const migrationName = "sync-seeded-device-locations-v1";
