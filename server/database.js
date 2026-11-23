@@ -510,4 +510,12 @@ if (activeAdministratorCount === 0) {
   }
 }
 
-export { adminRoles, database, databasePath, developerAccessEnabled, publicRoles };
+export {
+  adminRoles,
+  database,
+  databasePath,
+  developerAccessEnabled,
+  emailPattern,
+  publicRoles,
+  rfPattern,
+};

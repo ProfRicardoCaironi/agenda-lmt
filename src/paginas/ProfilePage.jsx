@@ -53,11 +53,16 @@ async function prepararFoto(file) {
   throw new Error('Não foi possível reduzir a foto. Escolha uma imagem menor.')
 }
 
-export default function ProfilePage({ loans, funcionario, onSave }) {
+export default function ProfilePage({ loans, funcionario, onSave, onChangePassword }) {
   const emprestimosAtivos = loans.filter((loan) => ['Em uso', 'Atrasado'].includes(loan.status));
   const [editando, setEditando] = useState(false)
   const [erro, setErro] = useState('')
   const [salvando, setSalvando] = useState(false)
+  const [erroSenha, setErroSenha] = useState('')
+  const [salvandoSenha, setSalvandoSenha] = useState(false)
+  const [senhaAtual, setSenhaAtual] = useState('')
+  const [novaSenha, setNovaSenha] = useState('')
+  const [confirmacaoSenha, setConfirmacaoSenha] = useState('')
   const [nomeEditado, setNomeEditado] = useState(funcionario?.nome || '')
   const [fotoEditada, setFotoEditada] = useState(funcionario?.foto || null)
   const nome = funcionario?.nome || 'Funcionário'
@@ -77,6 +82,23 @@ export default function ProfilePage({ loans, funcionario, onSave }) {
       setErro(error.message)
     } finally {
       setSalvando(false)
+    }
+  }
+
+  async function trocarSenha(event) {
+    event.preventDefault()
+    setErroSenha('')
+    if (novaSenha !== confirmacaoSenha) {
+      setErroSenha('A confirmação não corresponde à nova senha.')
+      return
+    }
+
+    setSalvandoSenha(true)
+    try {
+      await onChangePassword({ currentPassword: senhaAtual, newPassword: novaSenha })
+    } catch (error) {
+      setErroSenha(error.message)
+      setSalvandoSenha(false)
     }
   }
 
@@ -169,6 +191,51 @@ export default function ProfilePage({ loans, funcionario, onSave }) {
             <div><span>Função</span><strong>{funcao}</strong></div>
             <div><span>E-mail institucional</span><strong>{email}</strong></div>
           </div>
+          )}
+
+          {!funcionario?.isDeveloper && (
+            <form className="profile-fields profile-password-form" onSubmit={trocarSenha}>
+              <h4>Segurança da conta</h4>
+              <p>Após alterar a senha, você precisará entrar novamente.</p>
+              <label>
+                Senha atual
+                <input
+                  type="password"
+                  value={senhaAtual}
+                  onChange={(event) => setSenhaAtual(event.target.value)}
+                  autoComplete="current-password"
+                  required
+                />
+              </label>
+              <label>
+                Nova senha (mínimo de 12 caracteres)
+                <input
+                  type="password"
+                  value={novaSenha}
+                  onChange={(event) => setNovaSenha(event.target.value)}
+                  minLength="12"
+                  maxLength="72"
+                  autoComplete="new-password"
+                  required
+                />
+              </label>
+              <label>
+                Confirmar nova senha
+                <input
+                  type="password"
+                  value={confirmacaoSenha}
+                  onChange={(event) => setConfirmacaoSenha(event.target.value)}
+                  minLength="12"
+                  maxLength="72"
+                  autoComplete="new-password"
+                  required
+                />
+              </label>
+              <button className="primary-button" type="submit" disabled={salvandoSenha}>
+                {salvandoSenha ? 'Alterando…' : 'Alterar senha'}
+              </button>
+              {erroSenha && <p className="form-error" role="alert">{erroSenha}</p>}
+            </form>
           )}
         </section>
 

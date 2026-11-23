@@ -242,8 +242,9 @@ export default function App() {
   }
 
   async function registrarDevolucao(solicitacao) {
-    await api(`/loans/${solicitacao.id}/return`, { method: "POST" });
+    const result = await api(`/loans/${solicitacao.id}/return`, { method: "POST" });
     await recarregar();
+    return result;
   }
 
   async function apagarHistorico() {
@@ -320,6 +321,26 @@ export default function App() {
       body: perfil,
     });
     setFuncionario(user);
+  }
+
+  async function trocarSenhaAutenticada({ currentPassword, newPassword }) {
+    const result = await api("/auth/change-password", {
+      method: "POST",
+      body: {
+        rf: funcionario.rf,
+        currentPassword,
+        newPassword,
+      },
+    });
+    setFuncionario(null);
+    setDados(valoresIniciais);
+    setEmprestimoParaDevolver(null);
+    setAparelhoSelecionado(null);
+    setErroLogin("");
+    setErroOperacao("");
+    setMensagemLogin(result.message);
+    setTelaDeAcesso("login");
+    setPaginaAtiva("home");
   }
 
   async function sair() {
@@ -443,6 +464,7 @@ export default function App() {
       loans: meusEmprestimos,
       funcionario,
       onSave: atualizarPerfil,
+      onChangePassword: trocarSenhaAutenticada,
     },
     admin: {
       funcionario,

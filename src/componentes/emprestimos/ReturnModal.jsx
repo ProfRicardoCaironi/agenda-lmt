@@ -4,6 +4,7 @@ import ReactDOM from 'react-dom';
 export default function ReturnModal({ loan, onClose, onConfirm }) {
   const [sucesso, setSucesso] = useState(false);
   const [erro, setErro] = useState('');
+  const [mensagemSucesso, setMensagemSucesso] = useState('');
   const [salvando, setSalvando] = useState(false);
   const timerRef = useRef(null);
 
@@ -15,6 +16,7 @@ export default function ReturnModal({ loan, onClose, onConfirm }) {
     timerRef.current = null;
     setSucesso(false);
     setErro('');
+    setMensagemSucesso('');
     setSalvando(false);
     onClose();
   };
@@ -27,7 +29,8 @@ export default function ReturnModal({ loan, onClose, onConfirm }) {
     setSalvando(true);
     setErro('');
     try {
-      if (onConfirm) await onConfirm(loan);
+      const result = onConfirm ? await onConfirm(loan) : null;
+      setMensagemSucesso(result?.message || 'Devolução registrada com sucesso.');
     } catch (error) {
       setErro(error.message);
       setSalvando(false);
@@ -89,7 +92,7 @@ export default function ReturnModal({ loan, onClose, onConfirm }) {
           <div style={{ textAlign: 'center', padding: '40px 0' }}>
             <h2 style={{ color: 'green' }}>✓ Devolução Registrada!</h2>
             <p>Aparelho: <strong>{loan.device}</strong></p>
-            <p style={{ fontSize: '0.9rem', color: '#666' }}>Registrado como devolvido com sucesso.</p>
+            <p style={{ fontSize: '0.9rem', color: '#666' }}>{mensagemSucesso}</p>
           </div>
         ) : (
           <>

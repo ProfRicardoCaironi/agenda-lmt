@@ -400,6 +400,7 @@ test("authenticates, enforces admin permissions and persists lending workflows",
     },
   });
   assert.equal(legacyPasswordUpdate.response.status, 200);
+  assert.match(legacyPasswordUpdate.response.headers.get("set-cookie") || "", /sesi_session=;/);
 
   const createDigitalStudiesAdvisor = await api("/api/admin/users", {
     method: "POST",
@@ -745,6 +746,22 @@ test("authenticates, enforces admin permissions and persists lending workflows",
     cookie: staffCookie,
   });
   assert.equal(returned.response.status, 200);
+  const repeatedReturn = await api(`/api/loans/${loanRequest.result.id}/return`, {
+    method: "POST",
+    cookie: staffCookie,
+  });
+  assert.equal(repeatedReturn.response.status, 200);
+  assert.equal(repeatedReturn.result.message, "A devolução já havia sido registrada.");
+  const availabilityAfterRepeatedReturn = await api("/api/devices", { cookie: staffCookie });
+  assert.equal(
+    availabilityAfterRepeatedReturn.result.devices.find((device) => device.id === 1).available,
+    35,
+  );
+  const foreignRepeatedReturn = await api(`/api/loans/${loanRequest.result.id}/return`, {
+    method: "POST",
+    cookie: publicUserCookie,
+  });
+  assert.equal(foreignRepeatedReturn.response.status, 404);
 
   const history = await api("/api/history", { cookie: staffCookie });
   assert.equal(history.result.history[0].status, "Devolvido");
@@ -1174,11 +1191,11 @@ test("requires and bootstraps a real administrator for production", async () => 
     ...fixtureEnvironment,
     NODE_ENV: "production",
     PORT: String(port),
-    SMTP_HOST: "127.0.0.1",
-    SMTP_PORT: "587",
+    SMTP_HOST: "",
+    SMTP_PORT: "",
     SMTP_USER: "",
     SMTP_PASSWORD: "",
-    SMTP_FROM: "agenda@senaisp.edu.br",
+    SMTP_FROM: "",
     SMTP_SECURE: "false",
     EXPOSE_PASSWORD_RESET_CODE: "",
     BACKUP_DIRECTORY: path.join(temporaryDirectory, "production-backups"),
@@ -1236,6 +1253,25 @@ test("requires and bootstraps a real administrator for production", async () => 
     const favicon = await fetch(`${productionBaseUrl}/favicon.svg`);
     assert.equal(favicon.status, 200);
     assert.match(favicon.headers.get("content-type") || "", /image\/svg\+xml/i);
+
+    const resetRequest = (rf) => fetch(
+      `${productionBaseUrl}/api/auth/password-reset/request`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Requested-With": "XMLHttpRequest",
+        },
+        body: JSON.stringify({ rf }),
+      },
+    );
+    const resetForExistingUser = await resetRequest("1234567");
+    const existingUserError = await resetForExistingUser.json();
+    const resetForUnknownUser = await resetRequest("7654321");
+    const unknownUserError = await resetForUnknownUser.json();
+    assert.equal(resetForExistingUser.status, 503);
+    assert.equal(resetForUnknownUser.status, 503);
+    assert.equal(existingUserError.error, unknownUserError.error);
 
     const developerLogin = await fetch(`${productionBaseUrl}/api/dev/auth/login`, {
       method: "POST",

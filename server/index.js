@@ -11,7 +11,9 @@ import {
   database,
   databasePath,
   developerAccessEnabled,
+  emailPattern,
   publicRoles,
+  rfPattern,
 } from "./database.js";
 import { criarDataHorarioEscolar, fusoHorarioEscolar, partesHorarioEscolar } from "../src/utilitarios/horarioEscolar.js";
 
@@ -38,6 +40,11 @@ const projectRoot = path.resolve(dirname, "..");
 const backupDirectory = path.resolve(
   process.env.BACKUP_DIRECTORY || path.join(path.dirname(databasePath), "backups"),
 );
+const backupIntervalMs = 24 * 60 * 60 * 1000;
+const reminderIntervalMs = 5 * 60 * 1000;
+const reminderWindowMs = 24 * 60 * 60 * 1000;
+const maxProfilePhotoDataUrlLength =
+  "data:image/jpeg;base64,".length + Math.ceil((180 * 1024) / 3) * 4;
 
 const smtpHost = process.env.SMTP_HOST?.trim();
 const smtpPortValue = process.env.SMTP_PORT?.trim();
@@ -108,6 +115,12 @@ const mailer = smtpConfigured
         : {}),
     })
   : null;
+
+if (production && !mailer) {
+  console.warn(
+    "SMTP is not configured; password reset emails and loan reminder emails are disabled.",
+  );
+}
 
 function isValidPassword(password) {
   return typeof password === "string" &&
@@ -625,6 +638,12 @@ app.post("/api/auth/change-password", passwordChangeLimiter, async (request, res
     .run(passwordHash, new Date().toISOString(), user.id);
   database.prepare("DELETE FROM sessions WHERE user_id = ?").run(user.id);
   createActivity(user.id, "Senha alterada");
+  response.clearCookie(cookieName, {
+    httpOnly: true,
+    secure: production,
+    sameSite: "lax",
+    path: "/",
+  });
   response.json({ message: "Senha alterada com sucesso." });
 });
 
@@ -635,6 +654,11 @@ app.post("/api/auth/password-reset/request", passwordResetRequestLimiter, async 
   }
   const genericMessage =
     "Se houver uma conta ativa associada a esse registro funcional, enviaremos um código ao e-mail institucional cadastrado.";
+  if (!mailer && !exposePasswordResetCode) {
+    return response.status(503).json({
+      error: "A recuperação de senha por e-mail ainda não está configurada.",
+    });
+  }
   const user = database.prepare(`
     SELECT id, email FROM users
     WHERE rf = ? COLLATE NOCASE AND active = 1 AND is_dev = 0
@@ -652,31 +676,16 @@ app.post("/api/auth/password-reset/request", passwordResetRequestLimiter, async 
       expires_at = excluded.expires_at,
       attempts = 0
   `).run(user.id, codeHash, expiresAt);
- 
-try {
-  const emailSent = await sendPasswordResetEmail(user.email, code);
-
-  if (!emailSent) {
-    database.prepare(
-      "DELETE FROM password_resets WHERE user_id = ? AND token_hash = ?"
-    ).run(user.id, codeHash);
-
-    return response.status(503).json({
-      error: "A recuperação de senha por e-mail está temporariamente indisponível. Entre em contato com a administração do sistema.",
-    });
-  }
-} catch (error) {
-  database.prepare(
-    "DELETE FROM password_resets WHERE user_id = ? AND token_hash = ?"
-  ).run(user.id, codeHash);
-
-  console.error("Unable to send password reset message.", error);
-
-  return response.status(503).json({
-    error: "Não foi possível enviar o código. Tente novamente mais tarde.",
-  });
-}
- {
+  try {
+    const emailSent = await sendPasswordResetEmail(user.email, code);
+    if (!emailSent && !exposePasswordResetCode) {
+      database.prepare("DELETE FROM password_resets WHERE user_id = ? AND token_hash = ?")
+        .run(user.id, codeHash);
+      return response.status(503).json({
+        error: "A recuperação de senha por e-mail ainda não está configurada.",
+      });
+    }
+  } catch (error) {
     database.prepare("DELETE FROM password_resets WHERE user_id = ? AND token_hash = ?")
       .run(user.id, codeHash);
     console.error("Unable to send password reset message.", error);
@@ -1056,9 +1065,18 @@ app.post("/api/loans/:id/return", requireAuth, (request, response) => {
       FROM loans
       JOIN devices ON devices.id = loans.device_id
       JOIN rooms ON rooms.id = loans.room_id
-      WHERE loans.id = ? AND loans.status = 'Em uso'
+      WHERE loans.id = ?
     `).get(id);
-    if (!loan) return { status: 404, error: "Empréstimo ativo não encontrado." };
+    if (!loan) return { status: 404, error: "Empréstimo não encontrado." };
+    if (loan.status === "Devolvido") {
+      if (!adminRoles.has(request.user.role) && loan.owner_id !== request.user.id) {
+        return { status: 404, error: "Empréstimo ativo não encontrado." };
+      }
+      return { status: 200, message: "A devolução já havia sido registrada." };
+    }
+    if (loan.status !== "Em uso") {
+      return { status: 404, error: "Empréstimo ativo não encontrado." };
+    }
     if (!adminRoles.has(request.user.role) && loan.owner_id !== request.user.id) {
       return { status: 403, error: "Você só pode registrar a devolução dos seus empréstimos." };
     }
@@ -1069,11 +1087,11 @@ app.post("/api/loans/:id/return", requireAuth, (request, response) => {
       WHERE id = ?
     `).run(returnedAt, id);
     createActivity(request.user.id, `Devolução registrada: ${loan.device_name}`);
-    return { status: 200 };
+    return { status: 200, message: "Devolução registrada." };
   });
   const result = returnLoan();
   if (result.error) return response.status(result.status).json({ error: result.error });
-  response.json({ message: "Devolução registrada." });
+  response.json({ message: result.message });
 });
 
 app.post("/api/admin/devices", requireAuth, requireAdmin, (request, response) => {
