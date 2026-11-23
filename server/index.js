@@ -38,25 +38,33 @@ const projectRoot = path.resolve(dirname, "..");
 const backupDirectory = path.resolve(
   process.env.BACKUP_DIRECTORY || path.join(path.dirname(databasePath), "backups"),
 );
-const backupIntervalMs = 24 * 60 * 60 * 1000;
-const reminderIntervalMs = 5 * 60 * 1000;
-const reminderWindowMs = 24 * 60 * 60 * 1000;
-const emailPattern = /^[^\s@]+@senaisp\.edu\.br$/i;
-const rfPattern = /^\d{7}$/;
-const maxProfilePhotoDataUrlLength =
-  "data:image/jpeg;base64,".length + Math.ceil((180 * 1024) / 3) * 4;
+
 const smtpHost = process.env.SMTP_HOST?.trim();
-const smtpPort = Number(process.env.SMTP_PORT);
+const smtpPortValue = process.env.SMTP_PORT?.trim();
+const smtpPort = smtpPortValue ? Number(smtpPortValue) : 587;
 const smtpUser = process.env.SMTP_USER?.trim();
 const smtpPassword = process.env.SMTP_PASSWORD;
 const smtpFrom = process.env.SMTP_FROM?.trim();
 const smtpSecure = process.env.SMTP_SECURE?.trim().toLowerCase();
+
+// Verifica se o SMTP foi solicitado.
+const smtpConfigured = Boolean(
+  smtpHost || smtpFrom || smtpUser || smtpPassword
+);
+
 if (smtpSecure && !["true", "false"].includes(smtpSecure)) {
   throw new Error("SMTP_SECURE must be either true or false.");
 }
-if (production && process.env.EXPOSE_PASSWORD_RESET_CODE === "true") {
-  throw new Error("EXPOSE_PASSWORD_RESET_CODE must not be enabled in production.");
+
+if (
+  production &&
+  process.env.EXPOSE_PASSWORD_RESET_CODE === "true"
+) {
+  throw new Error(
+    "EXPOSE_PASSWORD_RESET_CODE must not be enabled in production."
+  );
 }
+
 const exposePasswordResetCode =
   !production &&
   !smtpHost &&
@@ -65,22 +73,40 @@ const exposePasswordResetCode =
     host === "127.0.0.1" ||
     host === "::1"
   );
+
+// SMTP é opcional, inclusive em produção.
+// Porém, se começar a ser configurado, exige os dados completos.
 if (
-  (production || smtpHost) &&
-  (!smtpHost || !Number.isInteger(smtpPort) || smtpPort < 1 || smtpPort > 65535 || !smtpFrom)
+  smtpConfigured &&
+  (
+    !smtpHost ||
+    !smtpPortValue ||
+    !Number.isInteger(smtpPort) ||
+    smtpPort < 1 ||
+    smtpPort > 65535 ||
+    !smtpFrom
+  )
 ) {
-  throw new Error("Production requires SMTP_HOST, a valid SMTP_PORT and SMTP_FROM; configure all three together.");
+  throw new Error(
+    "Incomplete SMTP configuration. Configure SMTP_HOST, SMTP_PORT and SMTP_FROM together."
+  );
 }
+
 if (Boolean(smtpUser) !== Boolean(smtpPassword)) {
-  throw new Error("SMTP_USER and SMTP_PASSWORD must be configured together.");
+  throw new Error(
+    "SMTP_USER and SMTP_PASSWORD must be configured together."
+  );
 }
-const mailer = smtpHost
+
+const mailer = smtpConfigured
   ? nodemailer.createTransport({
-    host: smtpHost,
-    port: smtpPort,
-    secure: smtpSecure === "true" || smtpPort === 465,
-    ...(smtpUser ? { auth: { user: smtpUser, pass: smtpPassword } } : {}),
-  })
+      host: smtpHost,
+      port: smtpPort,
+      secure: smtpSecure === "true" || smtpPort === 465,
+      ...(smtpUser
+        ? { auth: { user: smtpUser, pass: smtpPassword } }
+        : {}),
+    })
   : null;
 
 function isValidPassword(password) {
@@ -626,9 +652,31 @@ app.post("/api/auth/password-reset/request", passwordResetRequestLimiter, async 
       expires_at = excluded.expires_at,
       attempts = 0
   `).run(user.id, codeHash, expiresAt);
-  try {
-    await sendPasswordResetEmail(user.email, code);
-  } catch (error) {
+ 
+try {
+  const emailSent = await sendPasswordResetEmail(user.email, code);
+
+  if (!emailSent) {
+    database.prepare(
+      "DELETE FROM password_resets WHERE user_id = ? AND token_hash = ?"
+    ).run(user.id, codeHash);
+
+    return response.status(503).json({
+      error: "A recuperação de senha por e-mail está temporariamente indisponível. Entre em contato com a administração do sistema.",
+    });
+  }
+} catch (error) {
+  database.prepare(
+    "DELETE FROM password_resets WHERE user_id = ? AND token_hash = ?"
+  ).run(user.id, codeHash);
+
+  console.error("Unable to send password reset message.", error);
+
+  return response.status(503).json({
+    error: "Não foi possível enviar o código. Tente novamente mais tarde.",
+  });
+}
+ {
     database.prepare("DELETE FROM password_resets WHERE user_id = ? AND token_hash = ?")
       .run(user.id, codeHash);
     console.error("Unable to send password reset message.", error);
