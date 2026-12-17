@@ -103,9 +103,10 @@ export default function App() {
         await carregarDados(user);
       })
       .catch((error) => {
-        if (!ativo) return;
-        if (!(error instanceof ApiError) || error.status !== 401) {
-          setErroOperacao(error.message);
+        if (ativo) {
+          if (!(error instanceof ApiError) || error.status !== 401) {
+            setErroOperacao(error.message);
+          }
         }
       })
       .finally(() => {
@@ -234,6 +235,7 @@ export default function App() {
         responsible: novoEmprestimo.responsible,
         qty: Number(novoEmprestimo.qty),
         roomId: novoEmprestimo.roomId,
+        startAt: novoEmprestimo.startAt,
         returnAt: novoEmprestimo.returnAt,
       },
     });
@@ -245,6 +247,16 @@ export default function App() {
     const result = await api(`/loans/${solicitacao.id}/return`, { method: "POST" });
     await recarregar();
     return result;
+  }
+
+  async function finalizarTodosEmprestimos() {
+    await api("/admin/loans/return-all", { method: "POST" });
+    await recarregar();
+  }
+
+  async function excluirEmprestimo(loan) {
+    await api(`/admin/loans/${loan.id}`, { method: "DELETE" });
+    await recarregar();
   }
 
   async function apagarHistorico() {
@@ -285,6 +297,11 @@ export default function App() {
       method: "PUT",
       body: { active },
     });
+    await recarregar();
+  }
+
+  async function excluirConta(user) {
+    await api(`/admin/users/${user.id}`, { method: "DELETE" });
     await recarregar();
   }
 
@@ -476,6 +493,8 @@ export default function App() {
       activities: dados.activities,
       users: dados.users,
       onReturn: setEmprestimoParaDevolver,
+      onReturnAll: finalizarTodosEmprestimos,
+      onDeleteLoan: excluirEmprestimo,
       onReceipt: emitirComprovante,
       onApproveLoan: aprovarEmprestimo,
       onRejectLoan: recusarEmprestimo,
@@ -483,6 +502,7 @@ export default function App() {
       onDeleteDevice: excluirAparelho,
       onCreateUser: criarContaAdministrativa,
       onToggleUser: alterarEstadoConta,
+      onDeleteUser: excluirConta,
       onReviewAdminRequest: revisarSolicitacaoAdmin,
       onSaveRoom: salvarSala,
       onDeleteRoom: excluirSala,
@@ -545,6 +565,7 @@ export default function App() {
         <LoanModal
           device={aparelhoSelecionado}
           rooms={dados.rooms}
+          funcionario={funcionario}
           onClose={() => setAparelhoSelecionado(null)}
           onConfirm={registrarEmprestimo}
         />

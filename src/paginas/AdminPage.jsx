@@ -46,6 +46,8 @@ export default function AdminPage({
   users,
   funcionario,
   onReturn,
+  onReturnAll,
+  onDeleteLoan,
   onReceipt,
   onApproveLoan,
   onRejectLoan,
@@ -53,6 +55,7 @@ export default function AdminPage({
   onDeleteDevice,
   onCreateUser,
   onToggleUser,
+  onDeleteUser,
   onReviewAdminRequest,
   onSaveRoom,
   onDeleteRoom,
@@ -393,16 +396,31 @@ export default function AdminPage({
               {emprestimosFiltrados.length} de {registrosRelatorio.length} registros
             </p>
           </div>
-          <label className="search admin-search">
-            <Icon name="search" />
-            <input
-              type="search"
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              placeholder="Buscar aparelho, responsável..."
-              aria-label="Buscar empréstimos"
-            />
-          </label>
+          <div style={{ display: "flex", gap: "10px", alignItems: "center", flexWrap: "wrap" }}>
+            {emprestimosAtivos > 0 && (
+              <button
+                className="outline-button"
+                type="button"
+                onClick={() => {
+                  if (window.confirm(`Finalizar todos os ${emprestimosAtivos} empréstimo(s) ativos agora?`)) {
+                    executarAcao(() => onReturnAll());
+                  }
+                }}
+              >
+                Finalizar todos ({emprestimosAtivos})
+              </button>
+            )}
+            <label className="search admin-search">
+              <Icon name="search" />
+              <input
+                type="search"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                placeholder="Buscar aparelho, responsável..."
+                aria-label="Buscar empréstimos"
+              />
+            </label>
+          </div>
         </div>
 
         <div className="admin-report-filters" aria-label="Filtros do relatório">
@@ -537,12 +555,12 @@ export default function AdminPage({
                       <div className="admin-row-actions">
                         {statusEmprestimo(loan, agora) === "Pendente" ? (
                           <>
-                          <button type="button" className="return-button" onClick={() => executarAcao(() => onApproveLoan(loan.id))}>Aprovar</button>
-                          <button type="button" className="return-button admin-delete-button" onClick={() => {
-                            if (window.confirm(`Recusar a solicitação de ${loan.device}?`)) {
-                              executarAcao(() => onRejectLoan(loan.id));
-                            }
-                          }}>Recusar</button>
+                            <button type="button" className="return-button" onClick={() => executarAcao(() => onApproveLoan(loan.id))}>Aprovar</button>
+                            <button type="button" className="return-button admin-delete-button" onClick={() => {
+                              if (window.confirm(`Recusar a solicitação de ${loan.device}?`)) {
+                                executarAcao(() => onRejectLoan(loan.id));
+                              }
+                            }}>Recusar</button>
                           </>
                         ) : ["Em uso", "Atrasado"].includes(statusEmprestimo(loan, agora)) ? (
                           <button
@@ -561,6 +579,18 @@ export default function AdminPage({
                           aria-label={`Emitir comprovante do empréstimo de ${loan.device}`}
                         >
                           Comprovante
+                        </button>
+                        <button
+                          type="button"
+                          className="return-button admin-delete-button"
+                          onClick={() => {
+                            if (window.confirm(`Excluir o empréstimo de ${loan.device}?`)) {
+                              executarAcao(() => onDeleteLoan(loan));
+                            }
+                          }}
+                          aria-label={`Excluir empréstimo de ${loan.device}`}
+                        >
+                          Excluir
                         </button>
                       </div>
                     </td>
@@ -1009,18 +1039,32 @@ export default function AdminPage({
                         </button>
                       </div>
                     ) : (
-                      <button
-                        type="button"
-                        className="return-button"
-                        disabled={user.id === funcionario.id}
-                        onClick={() =>
-                          executarAcao(() =>
-                            onToggleUser(user, !user.active),
-                          )
-                        }
-                      >
-                        {user.active ? "Desativar" : "Ativar"}
-                      </button>
+                      <div className="admin-row-actions">
+                        <button
+                          type="button"
+                          className="return-button"
+                          disabled={user.id === funcionario.id}
+                          onClick={() =>
+                            executarAcao(() =>
+                              onToggleUser(user, !user.active),
+                            )
+                          }
+                        >
+                          {user.active ? "Desativar" : "Ativar"}
+                        </button>
+                        <button
+                          type="button"
+                          className="return-button admin-delete-button"
+                          disabled={user.id === funcionario.id}
+                          onClick={() => {
+                            if (window.confirm(`Excluir permanentemente a conta de ${user.nome}?`)) {
+                              executarAcao(() => onDeleteUser(user));
+                            }
+                          }}
+                        >
+                          Excluir
+                        </button>
+                      </div>
                     )}
                   </td>
                 </tr>

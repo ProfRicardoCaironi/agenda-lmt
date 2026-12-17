@@ -916,9 +916,11 @@ app.delete("/api/admin/history", requireAuth, requireAdmin, (request, response) 
 });
 
 app.post("/api/loans", requireAuth, (request, response) => {
-  const { deviceId, responsible, qty, roomId, returnAt } = request.body || {};
+  const { deviceId, responsible, qty, roomId, startAt, returnAt } = request.body || {};
   const parsedDeviceId = positiveId(deviceId);
   const parsedQuantity = positiveId(qty);
+  const isoPattern = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/;
+
   if (
     parsedDeviceId === null ||
     typeof responsible !== "string" ||
@@ -928,8 +930,13 @@ app.post("/api/loans", requireAuth, (request, response) => {
     responsible.trim().length > 120 ||
     typeof roomId !== "string" ||
     typeof returnAt !== "string" ||
-    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/.test(returnAt) ||
-    !Number.isFinite(Date.parse(returnAt))
+    !isoPattern.test(returnAt) ||
+    !Number.isFinite(Date.parse(returnAt)) ||
+    (startAt !== undefined && (
+      typeof startAt !== "string" ||
+      !isoPattern.test(startAt) ||
+      !Number.isFinite(Date.parse(startAt))
+    ))
   ) {
     return response.status(400).json({ error: "Dados da solicitação inválidos." });
   }
@@ -942,17 +949,13 @@ app.post("/api/loans", requireAuth, (request, response) => {
   ) {
     return response.status(400).json({ error: "A data de devolução é inválida." });
   }
+
+  const reservaAt = startAt ? new Date(startAt) : new Date();
   const dueAt = new Date(returnAt);
-  const now = new Date();
-  const dueSchoolTime = partesHorarioEscolar(dueAt);
-  const nowSchoolTime = partesHorarioEscolar(now);
-  const sameSchoolDay = dueSchoolTime.year === nowSchoolTime.year &&
-    dueSchoolTime.month === nowSchoolTime.month &&
-    dueSchoolTime.day === nowSchoolTime.day;
-  const dueMinutes = dueSchoolTime.hour * 60 + dueSchoolTime.minute;
-  const nowMinutes = nowSchoolTime.hour * 60 + nowSchoolTime.minute;
-  if (!sameSchoolDay || dueMinutes <= nowMinutes || dueAt.getTime() <= now.getTime()) {
-    return response.status(400).json({ error: "Não é possível registrar o empréstimo: a devolução prevista deve ser posterior ao horário atual de São Paulo." });
+  if (dueAt.getTime() <= reservaAt.getTime()) {
+    return response.status(400).json({
+      error: "A data e o horário de devolução previstos devem ser posteriores à data/horário da reserva.",
+    });
   }
   const device = database.prepare("SELECT * FROM devices WHERE id = ?").get(parsedDeviceId);
   const room = database.prepare("SELECT * FROM rooms WHERE id = ?").get(roomId);
@@ -966,7 +969,7 @@ app.post("/api/loans", requireAuth, (request, response) => {
     return response.status(400).json({ error: "Selecione uma sala de aula para utilizar o aparelho." });
   }
 
-  const createdAt = new Date().toISOString();
+  const createdAt = reservaAt.toISOString();
   const returnTime = dueAt.toLocaleTimeString("pt-BR", {
     timeZone: fusoHorarioEscolar,
     hour: "2-digit",
@@ -985,7 +988,7 @@ app.post("/api/loans", requireAuth, (request, response) => {
     `).run(
       request.user.id,
       device.id,
-      responsible.trim().toUpperCase(),
+      request.user.name.trim().toUpperCase(),
       parsedQuantity,
       room.id,
       request.user.role,
@@ -1092,6 +1095,70 @@ app.post("/api/loans/:id/return", requireAuth, (request, response) => {
   const result = returnLoan();
   if (result.error) return response.status(result.status).json({ error: result.error });
   response.json({ message: result.message });
+});
+
+app.post("/api/admin/loans/return-all", requireAuth, requireAdmin, (request, response) => {
+  const returnAllLoans = database.transaction(() => {
+    const activeLoans = database.prepare(`
+      SELECT id, device_id, qty FROM loans WHERE status = 'Em uso'
+    `).all();
+    if (activeLoans.length === 0) return 0;
+
+    const returnedAt = new Date().toISOString();
+    const restoreDevice = database.prepare(
+      "UPDATE devices SET available = MIN(total, available + ?) WHERE id = ?",
+    );
+    const closeLoan = database.prepare(
+      "UPDATE loans SET status = 'Devolvido', returned_at = ? WHERE id = ?",
+    );
+
+    for (const loan of activeLoans) {
+      restoreDevice.run(loan.qty, loan.device_id);
+      closeLoan.run(returnedAt, loan.id);
+    }
+
+    createActivity(
+      request.user.id,
+      `Todos os empréstimos ativos finalizados (${activeLoans.length} registro(s))`,
+    );
+    return activeLoans.length;
+  });
+
+  const returnedCount = returnAllLoans();
+  response.json({
+    returnedCount,
+    message: returnedCount > 0
+      ? `${returnedCount} empréstimo(s) finalizado(s) com sucesso.`
+      : "Não há empréstimos ativos para finalizar.",
+  });
+});
+
+app.delete("/api/admin/loans/:id", requireAuth, requireAdmin, (request, response) => {
+  const id = positiveId(request.params.id);
+  if (!id) return response.status(400).json({ error: "Identificador de empréstimo inválido." });
+
+  const deleteLoan = database.transaction(() => {
+    const loan = database.prepare(`
+      SELECT loans.id, loans.device_id, loans.qty, loans.status, devices.name AS device_name
+      FROM loans
+      JOIN devices ON devices.id = loans.device_id
+      WHERE loans.id = ?
+    `).get(id);
+    if (!loan) return { status: 404, error: "Empréstimo não encontrado." };
+
+    if (loan.status === "Em uso") {
+      database.prepare(
+        "UPDATE devices SET available = MIN(total, available + ?) WHERE id = ?",
+      ).run(loan.qty, loan.device_id);
+    }
+    database.prepare("DELETE FROM loans WHERE id = ?").run(id);
+    createActivity(request.user.id, `Empréstimo excluído: ${loan.device_name}`);
+    return { status: 204 };
+  });
+
+  const result = deleteLoan();
+  if (result.error) return response.status(result.status).json({ error: result.error });
+  response.status(204).end();
 });
 
 app.post("/api/admin/devices", requireAuth, requireAdmin, (request, response) => {
@@ -1402,6 +1469,52 @@ app.put("/api/admin/users/:id/active", requireAuth, requireAdmin, (request, resp
   if (!active) database.prepare("DELETE FROM sessions WHERE user_id = ?").run(id);
   createActivity(request.user.id, `Conta ${active ? "ativada" : "desativada"} (ID ${id})`);
   response.json({ message: `Conta ${active ? "ativada" : "desativada"}.` });
+});
+
+app.delete("/api/admin/users/:id", requireAuth, requireAdmin, (request, response) => {
+  const id = positiveId(request.params.id);
+  if (!id) return response.status(400).json({ error: "Identificador de conta inválido." });
+  if (id === request.user.id) {
+    return response.status(400).json({ error: "Não é possível excluir sua própria conta." });
+  }
+
+  const deleteUser = database.transaction(() => {
+    const target = database.prepare("SELECT id, name, role, active, is_dev FROM users WHERE id = ?").get(id);
+    if (!target) return { status: 404, error: "Conta não encontrada." };
+    if (target.is_dev) {
+      return { status: 400, error: "Contas de desenvolvedor não podem ser excluídas por esta tela." };
+    }
+    if (target.active && adminRoles.has(target.role)) {
+      const activeAdmins = database.prepare(`
+        SELECT COUNT(*) AS count FROM users
+        WHERE active = 1 AND is_dev = 0 AND role IN ('Diretoria', 'Secretaria', 'Orientador de Educação Digital')
+      `).get().count;
+      if (activeAdmins <= 1) {
+        return { status: 409, error: "O sistema precisa manter ao menos uma conta administrativa ativa." };
+      }
+    }
+
+    const activeLoansCount = database.prepare(
+      "SELECT COUNT(*) AS count FROM loans WHERE owner_id = ? AND status = 'Em uso'",
+    ).get(id).count;
+    if (activeLoansCount > 0) {
+      return {
+        status: 409,
+        error: "Este usuário possui empréstimos em uso. Finalize ou exclua-os antes de remover a conta.",
+      };
+    }
+
+    database.prepare("UPDATE loans SET reviewed_by = NULL WHERE reviewed_by = ?").run(id);
+    database.prepare("DELETE FROM loans WHERE owner_id = ?").run(id);
+    database.prepare("UPDATE activity_log SET actor_id = NULL WHERE actor_id = ?").run(id);
+    database.prepare("DELETE FROM users WHERE id = ?").run(id);
+    createActivity(request.user.id, `Conta excluída: ${target.name} (ID ${id})`);
+    return { status: 204 };
+  });
+
+  const result = deleteUser();
+  if (result.error) return response.status(result.status).json({ error: result.error });
+  response.status(204).end();
 });
 
 app.get("/api/health", (_request, response) => {
